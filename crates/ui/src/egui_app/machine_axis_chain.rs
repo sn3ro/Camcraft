@@ -239,7 +239,9 @@ fn row_fields(ui: &mut Ui, r: &AxisRow) -> Option<Edit> {
         for (c, word) in a.iter_mut().zip(["x", "y", "z"]) {
             let id = ("machine-axis-dir", &r.pointer, word);
             let d = ui.push_id(id, |ui| drag_field(ui, DragValue::new(c).speed(0.01).max_decimals(4))).inner;
-            changed |= d.on_hover_text(format!("{} axis {word}: any direction, not only ±X, ±Y, ±Z", r.name)).changed();
+            let d = d.on_hover_text(format!("{} axis {word}: any direction, not only ±X, ±Y, ±Z", r.name));
+            // #1119: three numbers on one label; each names its component.
+            changed |= super::fields::named(d, &format!("{} axis {word}", r.name)).changed();
         }
     });
     ui.end_row();

@@ -164,7 +164,9 @@ pub(super) fn unnamed_inputs<S>(h: &Harness<'static, S>) -> (Vec<String>, usize)
     let (mut bad, mut seen) = (Vec::new(), 0);
     for n in h.root().children_recursive() {
         let node = n.accesskit_node();
-        if !matches!(node.role(), Role::SpinButton | Role::TextInput | Role::MultilineTextInput | Role::ComboBox | Role::Slider) {
+        // #1119: a check box needs a name too (the machine editor's
+        // "stated" switches had none).
+        if !matches!(node.role(), Role::SpinButton | Role::TextInput | Role::MultilineTextInput | Role::ComboBox | Role::Slider | Role::CheckBox) {
             continue;
         }
         seen += 1;
