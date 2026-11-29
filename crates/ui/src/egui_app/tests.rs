@@ -164,6 +164,7 @@ mod tool_library_holder_files;
 mod tool_library_generic_gauge;
 // #3898 (U7 of #3663): My library, the component editor and the stack.
 mod tool_library_components;
+mod tool_library_names;
 // #4339: the "Convert to components" preview.
 mod tool_library_convert;
 mod tool_library_stack;

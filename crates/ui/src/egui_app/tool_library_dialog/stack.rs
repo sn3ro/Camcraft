@@ -35,6 +35,8 @@ use camcraft_app::tool_assembly as ta;
 pub(crate) use crate::state::candidates;
 use crate::state::{ComponentAction, StackDraft, StackValues, State, SwapOffer};
 
+use super::super::fields;
+
 pub(crate) const HEADING: &str = "Component stack";
 pub(crate) const ADD: &str = "Add component";
 pub(crate) const REMOVE: &str = "Remove last component";
@@ -89,14 +91,19 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
             for (i, link) in draft.links.iter_mut().enumerate() {
                 let row = derived.rows.iter().find(|(r, _, _)| r.component.id() == link.component);
                 ui.label(i.saturating_add(1).to_string());
-                ui.label(row.map_or_else(|| format!("{} (not in the document)", link.component), |(r, _, _)| r.component.name().to_owned()));
+                let shown = row.map_or_else(|| format!("{} (not in the document)", link.component), |(r, _, _)| r.component.name().to_owned());
+                ui.label(&shown);
                 match link.mount.as_mut() {
                     Some(m) => {
                         ui.label(m.port.clone().unwrap_or_else(|| "-".to_owned()));
-                        ui.add(egui::DragValue::new(&mut m.z_rot_deg).speed(1.0).range(-360.0..=360.0));
+                        // #1119: each spin is named by its column and its row's component.
+                        let turn = ui.add(egui::DragValue::new(&mut m.z_rot_deg).speed(1.0).range(-360.0..=360.0));
+                        fields::named(turn, &format!("{} - {shown}", HEADS[3]));
                         let mut p = m.projection_mm.unwrap_or(0.0);
-                        ui.add(egui::DragValue::new(&mut p).speed(0.5).range(0.0..=1000.0))
+                        let out = ui
+                            .add(egui::DragValue::new(&mut p).speed(0.5).range(0.0..=1000.0))
                             .on_hover_text("from the holder's port to the cutting tip; 0: home on the bore stop");
+                        fields::named(out, &format!("{} - {shown}", HEADS[4]));
                         m.projection_mm = (p > 0.0).then_some(p);
                     }
                     None => {
