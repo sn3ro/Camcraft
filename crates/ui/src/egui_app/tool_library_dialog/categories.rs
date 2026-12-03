@@ -12,6 +12,7 @@ use egui::{RichText, Ui};
 use camcraft_app::tools::{Tool, ToolKind};
 
 use crate::state::ToolCategory;
+use crate::egui_app::layout::{list_row};
 
 /// The groups and their categories, in the order the column shows them.
 pub(crate) const GROUPS: [(&str, &[ToolCategory]); 4] = [
@@ -93,7 +94,7 @@ pub(super) fn draw(ui: &mut Ui, counts: &[(ToolCategory, usize)], total: usize, 
     }
     for (group, cats) in GROUPS {
         ui.add_space(4.0);
-        ui.label(RichText::new(group.to_uppercase()).small().weak());
+        list_row(ui, RichText::new(group.to_uppercase()).small().weak());
         for c in cats {
             if row(ui, picked == Some(*c), label(*c), count(*c)) {
                 out = Some(Some(*c));

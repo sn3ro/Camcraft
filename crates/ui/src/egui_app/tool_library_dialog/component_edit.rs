@@ -26,6 +26,7 @@ use camcraft_app::tool_assembly as ta;
 
 use crate::egui_app::fields::numeric::{Field, add};
 use crate::state::{ComponentAction, ComponentDraft, ErrorScope, State, draft_of, gauge_of, holder_entry};
+use crate::egui_app::layout::{button_enabled, list_row, text_field};
 
 /// #3643: the mesh body group (Body from file…).
 pub(crate) mod mesh;
@@ -131,39 +132,39 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
         return;
     }
     egui::Grid::new("tool_library_component_edit").num_columns(2).show(ui, |ui| {
-        let l = ui.label(NAME);
-        ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(260.0)).labelled_by(l.id);
+        let l = list_row(ui, NAME);
+        text_field(ui, egui::TextEdit::singleline(&mut d.name).desired_width(260.0)).labelled_by(l.id);
         ui.end_row();
         if matches!(row.component.kind(), ComponentKind::CuttingItem(CuttingItem::Insert(_))) {
-            let l = ui.label(CODE);
-            ui.add(egui::TextEdit::singleline(&mut d.code).desired_width(160.0)).labelled_by(l.id)
+            let l = list_row(ui, CODE);
+            text_field(ui, egui::TextEdit::singleline(&mut d.code).desired_width(160.0)).labelled_by(l.id)
                 .on_hover_text("the ISO 1832 designation, for example CCMT09T304");
             ui.end_row();
         }
         if let Some(g) = d.gauge.as_mut() {
-            let l = ui.label(GAUGE);
+            let l = list_row(ui, GAUGE);
             // #5038: the seam's commit policy - focus without typing writes nothing.
             add(ui, g, 1.0..=1000.0, Field::new(0.5)).labelled_by(l.id)
                 .on_hover_text("from the gauge line to the nose face; the outline is the built-in holder's at this length");
             ui.end_row();
         }
         let (machine, tool) = super::components::sides(&row.component);
-        ui.label("Machine side");
-        ui.label(machine);
+        list_row(ui, "Machine side");
+        list_row(ui, machine);
         ui.end_row();
-        ui.label("Tool side");
-        ui.label(tool);
+        list_row(ui, "Tool side");
+        list_row(ui, tool);
         ui.end_row();
-        ui.label("Library");
-        ui.label(super::components::status_text(&status));
+        list_row(ui, "Library");
+        list_row(ui, super::components::status_text(&status));
         ui.end_row();
     });
     ui.add_space(4.0);
-    ui.label(RichText::new("USED BY").small().weak());
+    list_row(ui, RichText::new("USED BY").small().weak());
     if users.is_empty() {
         ui.weak("No tool stack uses this component.");
     } else {
-        ui.label(format!(
+        list_row(ui, format!(
             "Shared by {} tool(s): {}. Apply component changes each of them in the same undo step.",
             users.len(),
             users.join(", ")
@@ -191,7 +192,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
         }
         if super::holder_form::outline::editable(&row) {
             let clean = d == draft_of(&row);
-            let edit = ui.add_enabled(clean, egui::Button::new(super::holder_form::EDIT_OUTLINE));
+            let edit = button_enabled(ui, clean, super::holder_form::EDIT_OUTLINE);
             let edit = edit.on_disabled_hover_text(super::holder_form::OUTLINE_DIRTY);
             if edit.on_hover_text("edit the holder's outline point by point; each tool built from it follows").clicked() {
                 super::holder_form::outline::open(ui.ctx(), &row);

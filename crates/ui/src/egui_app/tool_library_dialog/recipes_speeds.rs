@@ -16,6 +16,7 @@ use camcraft_app::units::Unit;
 
 use super::super::fields::named;
 use super::recipes_fill::{feed_per_tooth, surface_speed};
+use crate::egui_app::layout::{list_row};
 
 /// The accessible name of a row's surface speed field: "Surface speed
 /// (Brass)".
@@ -116,7 +117,7 @@ fn field(ui: &mut Ui, mut v: f64, suffix: &str, prec: usize, speed: f64, refusal
 }
 
 fn weak(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).weak());
+    list_row(ui, RichText::new(text).weak());
 }
 
 /// m/min, or surface feet per minute in an inch document.

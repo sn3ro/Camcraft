@@ -36,6 +36,7 @@ use camcraft_app::tool_body;
 use camcraft_app::units::{self, Unit};
 
 use crate::state::{ComponentAction, ComponentGroup, ComponentRow, ErrorScope, HolderHits, HolderItem, State, holder_hits};
+use crate::egui_app::layout::{button, list_row, text_field};
 
 /// The label of the row that shows every taper.
 pub(crate) const ALL: &str = "All holders";
@@ -271,16 +272,16 @@ fn header_row(ui: &mut Ui, filter: &mut String, hits: &HolderHits) -> Clicks {
     let mut clicks = Clicks::default();
     ui.horizontal(|ui| {
         let w = (ui.available_width() - 420.0).max(140.0);
-        let r = ui.add(egui::TextEdit::singleline(filter).hint_text(SEARCH_HINT).desired_width(w));
+        let r = text_field(ui, egui::TextEdit::singleline(filter).hint_text(SEARCH_HINT).desired_width(w));
         r.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, SEARCH));
         let r = r.on_hover_text("each word must match: the taper, the clamp, a bore or collet size, the name (\"BT40 ER32\", \"shrink 12\"); Esc clears");
         if (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape)) {
             filter.clear();
         }
         ui.weak(count_text(hits));
-        clicks.new = ui.button(NEW).on_hover_text("a user holder of the machine's taper, in this document, that you can edit (one undo step)").clicked();
-        clicks.import = ui.button(IMPORT).on_hover_text(IMPORT_HINT).clicked();
-        clicks.export = ui.button(EXPORT).on_hover_text(EXPORT_HINT).clicked();
+        clicks.new = button(ui, NEW).on_hover_text("a user holder of the machine's taper, in this document, that you can edit (one undo step)").clicked();
+        clicks.import = button(ui, IMPORT).on_hover_text(IMPORT_HINT).clicked();
+        clicks.export = button(ui, EXPORT).on_hover_text(EXPORT_HINT).clicked();
     });
     clicks
 }
@@ -293,11 +294,11 @@ fn user_holders(ui: &mut Ui, rows: &[ComponentRow], hits: &HolderHits) -> Option
     if hits.user_total == 0 {
         return None;
     }
-    ui.label(RichText::new(USER_HOLDERS).small().weak());
+    list_row(ui, RichText::new(USER_HOLDERS).small().weak());
     let mut edit = None;
     egui::Grid::new("tool_library_user_holders").striped(true).show(ui, |ui| {
         for h in ["Name", "Machine side", "Tool side", "Library", "Used by"] {
-            ui.label(RichText::new(h).strong());
+            list_row(ui, RichText::new(h).strong());
         }
         ui.end_row();
         for (r, status, users) in hits.user.iter().filter_map(|n| rows.get(*n)) {
@@ -305,10 +306,10 @@ fn user_holders(ui: &mut Ui, rows: &[ComponentRow], hits: &HolderHits) -> Option
                 edit = Some(r.component.id().to_owned());
             }
             let (machine, tool) = super::components::sides(&r.component);
-            ui.label(machine);
-            ui.label(tool);
-            ui.label(super::components::status_text(status));
-            ui.label(super::holder_view::count(users.len()));
+            list_row(ui, machine);
+            list_row(ui, tool);
+            list_row(ui, super::components::status_text(status));
+            list_row(ui, super::holder_view::count(users.len()));
             ui.end_row();
         }
     });
@@ -320,7 +321,7 @@ fn user_holders(ui: &mut Ui, rows: &[ComponentRow], hits: &HolderHits) -> Option
 /// machine's taper. Gives the new taper pick when the user clicks a row.
 fn taper_column(ui: &mut Ui, rows: &[Row], machine: Option<&str>, picked: Option<&str>) -> Option<Option<String>> {
     let mut out = None;
-    ui.label(RichText::new("SPINDLE TAPER").small().weak());
+    list_row(ui, RichText::new("SPINDLE TAPER").small().weak());
     let item = |ui: &mut Ui, sel: bool, text: &str, n: usize| {
         ui.horizontal(|ui| {
             let c = ui.selectable_label(sel, text).clicked();
@@ -341,8 +342,8 @@ fn taper_column(ui: &mut Ui, rows: &[Row], machine: Option<&str>, picked: Option
         }
     }
     ui.add_space(8.0);
-    ui.label(RichText::new("MACHINE").small().weak());
-    ui.label(match machine {
+    list_row(ui, RichText::new("MACHINE").small().weak());
+    list_row(ui, match machine {
         Some(m) => format!("The mounted machine takes {m}. Its holders come first."),
         None => "The mounted machine states no spindle taper.".to_owned(),
     });
@@ -355,7 +356,7 @@ fn table(ui: &mut Ui, rows: &[Row], users: &HashMap<String, Vec<String>>, machin
     let mut open = None;
     egui::Grid::new("tool_library_holder_rows").striped(true).spacing([6.0, 4.0]).show(ui, |ui| {
         for h in HEADS {
-            ui.label(RichText::new(h).strong());
+            list_row(ui, RichText::new(h).strong());
         }
         ui.end_row();
         for t in tapers(rows, machine) {
@@ -364,19 +365,19 @@ fn table(ui: &mut Ui, rows: &[Row], users: &HashMap<String, Vec<String>>, machin
                 continue;
             }
             let mark = if machine.is_some_and(|m| m.eq_ignore_ascii_case(t)) { "  (the machine's taper)" } else { "" };
-            ui.label(RichText::new(format!("{}{mark}", group_name(t))).small().weak());
+            list_row(ui, RichText::new(format!("{}{mark}", group_name(t))).small().weak());
             ui.end_row();
             for r in shown {
                 if ui.selectable_label(false, &r.name).on_hover_text("open this holder").clicked() {
                     open = Some(r.name.clone());
                 }
-                ui.label(group_name(r.taper));
-                ui.label(clamp_text(&r.entry));
-                ui.label(range_text(&r.entry, u));
-                ui.label(units::len(r.entry.gauge_len, u, 2));
-                ui.label(units::len(largest_d(&r.entry), u, 2));
+                list_row(ui, group_name(r.taper));
+                list_row(ui, clamp_text(&r.entry));
+                list_row(ui, range_text(&r.entry, u));
+                list_row(ui, units::len(r.entry.gauge_len, u, 2));
+                list_row(ui, units::len(largest_d(&r.entry), u, 2));
                 let n = users.get(&tool_body::holder_key(&r.name)).map_or(0, Vec::len);
-                ui.label(super::holder_view::count(n));
+                list_row(ui, super::holder_view::count(n));
                 ui.end_row();
             }
         }

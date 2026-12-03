@@ -16,6 +16,7 @@ use egui::{RichText, Ui};
 use camcraft_app::tool_convert::Verdict;
 
 use crate::state::{ComponentAction, State};
+use crate::egui_app::layout::{button, checkbox_enabled, list_row};
 
 /// The list header's button that opens the preview, and the page heading.
 pub(crate) const OPEN: &str = "Convert to components…";
@@ -65,17 +66,17 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
         egui::ScrollArea::vertical().max_height((ui.available_height() - 40.0).max(120.0)).show(ui, |ui| {
             egui::Grid::new("tool_library_convert").striped(true).show(ui, |ui| {
                 for h in HEADS {
-                    ui.label(RichText::new(h).strong());
+                    list_row(ui, RichText::new(h).strong());
                 }
                 ui.end_row();
                 for (row, picked) in view.rows.iter().zip(view.picked.iter_mut()) {
                     let can = !matches!(row.verdict, Verdict::NoMatch(_));
-                    let tick = ui.add_enabled(can, egui::Checkbox::without_text(picked));
+                    let tick = checkbox_enabled(ui, can, picked, "");
                     let name = tick_label(&row.tool);
                     tick.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, can, *picked, &name));
-                    ui.label(&row.tool);
-                    ui.label(if row.names.is_empty() { "-".to_owned() } else { row.names.join(" > ") });
-                    ui.label(result_text(&row.verdict));
+                    list_row(ui, &row.tool);
+                    list_row(ui, if row.names.is_empty() { "-".to_owned() } else { row.names.join(" > ") });
+                    list_row(ui, result_text(&row.verdict));
                     ui.end_row();
                 }
             });
@@ -91,16 +92,16 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
         {
             ask = Some(Ask::Convert(selection.clone()));
         }
-        if ui.button(SAME).on_hover_text("tick only the rows whose stack gives the same tool").clicked() {
+        if button(ui, SAME).on_hover_text("tick only the rows whose stack gives the same tool").clicked() {
             ask = Some(Ask::Same);
         }
-        if ui.button(EVERY).on_hover_text("tick the different rows too: read their differences first").clicked() {
+        if button(ui, EVERY).on_hover_text("tick the different rows too: read their differences first").clicked() {
             ask = Some(Ask::Every);
         }
-        if ui.button(REFRESH).on_hover_text("compute the preview again from the document").clicked() {
+        if button(ui, REFRESH).on_hover_text("compute the preview again from the document").clicked() {
             ask = Some(Ask::Refresh);
         }
-        if ui.button(CLOSE).on_hover_text("back to the tool list; nothing changes").clicked() {
+        if button(ui, CLOSE).on_hover_text("back to the tool list; nothing changes").clicked() {
             ask = Some(Ask::Close);
         }
     });

@@ -19,6 +19,7 @@ use camcraft_app::units::{self, Unit};
 
 use super::holders::{self, READ_ONLY};
 use crate::state::State;
+use crate::egui_app::layout::{checkbox, list_row};
 
 #[cfg(test)]
 pub(crate) use super::holder_drawing::builds;
@@ -88,7 +89,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
         ui.vertical(|ui| {
             let mut show = !hide;
             ui.horizontal(|ui| {
-                ui.checkbox(&mut show, DIMS).on_hover_text("show the dimension lines of the drawing");
+                checkbox(ui, &mut show, DIMS).on_hover_text("show the dimension lines of the drawing");
                 ui.weak(format!("to scale · {}", u.suffix()));
             });
             hide = !show;
@@ -138,11 +139,11 @@ fn facts(ui: &mut Ui, e: &HolderEntry, machine: Option<&str>, u: Unit) {
     ];
     for (head, rows) in sections {
         ui.add_space(4.0);
-        ui.label(RichText::new(head).small().weak());
+        list_row(ui, RichText::new(head).small().weak());
         egui::Grid::new(("holder_facts", head)).num_columns(2).show(ui, |ui| {
             for (k, v) in rows {
-                ui.label(k);
-                ui.label(v);
+                list_row(ui, k);
+                list_row(ui, v);
                 ui.end_row();
             }
         });
@@ -153,7 +154,7 @@ fn facts(ui: &mut Ui, e: &HolderEntry, machine: Option<&str>, u: Unit) {
 /// gauge length. Gives the tool the user opened.
 fn used_by(ui: &mut Ui, state: &State, users: &[String]) -> Option<String> {
     ui.add_space(6.0);
-    ui.label(RichText::new(format!("{USED_BY} {}", count(users.len()))).small().weak());
+    list_row(ui, RichText::new(format!("{USED_BY} {}", count(users.len()))).small().weak());
     if users.is_empty() {
         ui.weak("No tool of this document uses this holder.");
         return None;

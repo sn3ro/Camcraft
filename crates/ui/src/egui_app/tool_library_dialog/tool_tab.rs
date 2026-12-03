@@ -18,7 +18,7 @@
 
 use egui::{RichText, Ui};
 
-use super::super::layout::{hint, text_row};
+use super::super::layout::{button, hint, list_row, text_row};
 use super::super::tool_settings_grid as grid;
 use crate::state::State;
 
@@ -46,7 +46,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) -> bool {
     grid::shank_rows(ui, state);
     super::assembly_group::draw(ui, state);
     ui.add_space(6.0);
-    ui.button("Edit tool shape")
+    button(ui, "Edit tool shape")
         .on_hover_text("open the drawn holder profile, the cutter and the body in their own window")
         .clicked()
 }
@@ -81,6 +81,6 @@ fn cutter(ui: &mut Ui, state: &mut State) {
 /// A group heading: small capitals in the dimmed ink over a hairline.
 fn section(ui: &mut Ui, title: &str, detail: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(title).small().weak()).on_hover_text(detail);
+    list_row(ui, RichText::new(title).small().weak()).on_hover_text(detail);
     ui.separator();
 }

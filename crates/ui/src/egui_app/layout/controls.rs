@@ -133,3 +133,26 @@ pub fn button_enabled_fill(ui: &mut Ui, enabled: bool, label: impl Into<WidgetTe
         None => b,
     })
 }
+
+/// [`checkbox`] that is greyed out while `enabled` is false (a row's tick
+/// that a refused row cannot take).
+pub fn checkbox_enabled(ui: &mut Ui, enabled: bool, v: &mut bool, label: impl Into<WidgetText>) -> Response {
+    ui.add_enabled_ui(enabled, |ui| super::kit_checkbox(ui, v, label)).inner
+}
+
+/// One row of a pick list that shows if it is `selected`, cut to the
+/// width it has (a holder in the holder rail).
+pub fn selectable_row(ui: &mut Ui, selected: bool, text: impl Into<WidgetText>) -> Response {
+    ui.add(Button::selectable(selected, text).truncate())
+}
+
+/// A glyph button without a frame (the "×" that closes a window); the
+/// caller gives it its accessible name.
+pub fn glyph_button(ui: &mut Ui, glyph: &str) -> Response {
+    ui.add(Button::new(glyph).frame(false))
+}
+
+/// A vertical rule `height` points tall between two columns.
+pub fn vertical_rule(ui: &mut Ui, height: f32) -> Response {
+    ui.add_sized([8.0, height], egui::Separator::default().vertical())
+}

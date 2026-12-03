@@ -13,6 +13,7 @@ use crate::browser_files::{self, NEEDS_PICKER, NO_EXPORT};
 use crate::state::{ErrorScope, State, ToolSource};
 use crate::{actions, egui_app::colorvision, egui_app::error_text};
 use camcraft_app::commands::ImportMode;
+use crate::egui_app::layout::{button, list_row, text_field};
 
 /// The search box's AccessKit name and its placeholder text.
 pub(crate) const SEARCH: &str = "Search tools";
@@ -63,7 +64,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
                 "write the document's tools to a CamCraft (.camtools), PathPilot (.csv) or Hurco (.TCM) file",
             );
             import = import_menu(ui, state);
-            new = ui.button(NEW).on_hover_text("make a new tool in this document").clicked();
+            new = button(ui, NEW).on_hover_text("make a new tool in this document").clicked();
             if inline_guide {
                 guided = guided_button(ui);
             }
@@ -105,7 +106,7 @@ fn guided_button(ui: &mut Ui) -> bool {
 
 /// The search box: the placeholder while it is empty; Esc clears it.
 fn search_box(ui: &mut Ui, text: &mut String, w: f32) {
-    let r = ui.add(TextEdit::singleline(text).hint_text(PLACEHOLDER).desired_width(w));
+    let r = text_field(ui, TextEdit::singleline(text).hint_text(PLACEHOLDER).desired_width(w));
     let shown = text.clone();
     r.widget_info(|| {
         let mut info = WidgetInfo::text_edit(true, &shown, &shown, PLACEHOLDER);
@@ -126,7 +127,7 @@ fn import_menu(ui: &mut Ui, state: &mut State) -> bool {
     let cfg = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     let (r, _) = MenuButton::new(IMPORT).config(cfg).ui(ui, |ui| {
         ui.set_min_width(220.0);
-        ui.label(RichText::new("A NAME THE DOCUMENT HAS").small().weak());
+        list_row(ui, RichText::new("A NAME THE DOCUMENT HAS").small().weak());
         let mode = &mut state.tool_import_mode;
         ui.selectable_value(mode, ImportMode::Add, "Add (rename duplicates)")
             .on_hover_text("an identical tool is skipped, a different tool of a taken name comes in as \"Name (2)\"");

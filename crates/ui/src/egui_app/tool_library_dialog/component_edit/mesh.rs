@@ -14,7 +14,7 @@ use camcraft_app::commands::MeshJudge;
 use camcraft_app::frame::Frame;
 use camcraft_app::schema::DocumentComponent;
 
-use super::super::super::layout::{drag_row, prop_row, radio_pair, readout, small_button, text_row};
+use super::super::super::layout::{drag_row, list_row, prop_row, radio_pair, readout, small_button, text_row};
 use crate::egui_app::fields::numeric::{Field, UNBOUNDED};
 use crate::state::{MeshFrameDraft, State};
 
@@ -54,7 +54,7 @@ fn vector_row(ui: &mut Ui, n: usize, what: &str, unit: &str, v: &mut [f64; 3]) {
         for (k, axis) in [(2, "Z"), (1, "Y"), (0, "X")] {
             let field = Field { max_decimals: Some(4), ..Field::new(0.1) };
             let r = drag_row(ui, &mut v[k], UNBOUNDED, field);
-            ui.label(axis);
+            list_row(ui, axis);
             let name = field_name(n, what, axis);
             r.ctx.accesskit_node_builder(r.id, |node| node.set_label(name));
         }
@@ -64,7 +64,7 @@ fn vector_row(ui: &mut Ui, n: usize, what: &str, unit: &str, v: &mut [f64; 3]) {
 pub(crate) fn draw(ui: &mut Ui, state: &mut State, row: &DocumentComponent) {
     let mut d = state.mesh_draft(row);
     ui.add_space(4.0);
-    ui.label(RichText::new("MESH BODY").small().weak());
+    list_row(ui, RichText::new("MESH BODY").small().weak());
     match &row.mesh {
         Some(m) => {
             prop_row(ui, SOURCE, |ui| readout(ui, m.source.as_str()));

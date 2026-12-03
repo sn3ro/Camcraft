@@ -23,6 +23,7 @@ use camcraft_app::component::{ComponentKind, CuttingItem, ToolComponent};
 use camcraft_app::component_library::SyncStatus;
 
 use crate::state::{ComponentAction, ComponentDerived as Derived, ComponentGroup, ErrorScope, LoadedLibrary, State, group_of};
+use crate::egui_app::layout::{button, button_enabled, list_row};
 
 /// The source's label in the list's source switch.
 pub(crate) const SOURCE: &str = "My library";
@@ -128,7 +129,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
                 library_rows(ui, &lib, &d, &hits, &mut next);
             });
             ui.add_space(6.0);
-            ui.label(RichText::new(DOCUMENT).small().weak());
+            list_row(ui, RichText::new(DOCUMENT).small().weak());
             edit = document_actions(ui, &d, &next, &mut asks);
             egui::ScrollArea::vertical().id_salt("tool_library_document_components").auto_shrink([false, false]).show(ui, |ui| {
                 document_rows(ui, &d, &mut next);
@@ -147,7 +148,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
 }
 
 fn group_column(ui: &mut Ui, lib: &LoadedLibrary, group: &mut Option<ComponentGroup>) {
-    ui.label(RichText::new("COMPONENTS").small().weak());
+    list_row(ui, RichText::new("COMPONENTS").small().weak());
     let count = |g: Option<ComponentGroup>| lib.all.iter().filter(|c| g.is_none_or(|g| group_of(&c.component) == g)).count();
     let mut item = |ui: &mut Ui, g: Option<ComponentGroup>, text: &str| {
         ui.horizontal(|ui| {
@@ -212,8 +213,8 @@ fn library_actions(
     if let Some(id) = view.compatible.clone() {
         let name = lib.all.iter().find(|c| c.component.id() == id).map_or(id.as_str(), |c| c.component.name());
         ui.horizontal(|ui| {
-            ui.label(format!("Compatible with {name}"));
-            if ui.button(SHOW_ALL).clicked() {
+            list_row(ui, format!("Compatible with {name}"));
+            if button(ui, SHOW_ALL).clicked() {
                 view.compatible = None;
             }
         });
@@ -231,12 +232,12 @@ fn library_rows(ui: &mut Ui, lib: &LoadedLibrary, d: &Derived, hits: &[usize], v
         .collect();
     ui.weak(count_text(shown.len(), lib.all.len()));
     if shown.is_empty() {
-        ui.label("No component matches the filters.");
+        list_row(ui, "No component matches the filters.");
         return;
     }
     egui::Grid::new("tool_library_component_rows").striped(true).show(ui, |ui| {
         for h in HEADS {
-            ui.label(RichText::new(h).strong());
+            list_row(ui, RichText::new(h).strong());
         }
         ui.end_row();
         for c in shown {
@@ -246,14 +247,14 @@ fn library_rows(ui: &mut Ui, lib: &LoadedLibrary, d: &Derived, hits: &[usize], v
                 view.selected = Some(id.to_owned());
             }
             let (machine, tool) = sides(&c.component);
-            ui.label(kind_text(&c.component));
-            ui.label(machine);
-            ui.label(tool);
-            ui.label(if c.is_builtin() { "Built-in" } else { SOURCE });
+            list_row(ui, kind_text(&c.component));
+            list_row(ui, machine);
+            list_row(ui, tool);
+            list_row(ui, if c.is_builtin() { "Built-in" } else { SOURCE });
             if d.rows.iter().any(|(r, _, _)| r.component.id() == id) {
                 ui.weak(super::list::IN_DOCUMENT).on_hover_text("the document holds this component");
             } else {
-                ui.label("");
+                list_row(ui, "");
             }
             ui.end_row();
         }
@@ -271,7 +272,7 @@ fn document_actions(
     let id = picked.map(|(r, _, _)| r.component.id().to_owned());
     let mut edit = None;
     ui.horizontal_wrapped(|ui| {
-        if ui.add_enabled(picked.is_some(), egui::Button::new(EDIT)).on_hover_text("edit the picked component; each tool built from it follows (one undo step)").clicked() {
+        if button_enabled(ui, picked.is_some(), EDIT).on_hover_text("edit the picked component; each tool built from it follows (one undo step)").clicked() {
             edit.clone_from(&id);
         }
         let differs = picked.is_some_and(|(_, s, _)| matches!(s, SyncStatus::UpdateAvailable { .. }));
@@ -313,7 +314,7 @@ fn document_rows(ui: &mut Ui, d: &Derived, view: &mut crate::state::ComponentsVi
     }
     egui::Grid::new("tool_library_document_component_rows").striped(true).show(ui, |ui| {
         for h in ["Name", "Kind", "Library", "Used by"] {
-            ui.label(RichText::new(h).strong());
+            list_row(ui, RichText::new(h).strong());
         }
         ui.end_row();
         for (r, status, users) in d.rows.iter() {
@@ -322,9 +323,9 @@ fn document_rows(ui: &mut Ui, d: &Derived, view: &mut crate::state::ComponentsVi
             if ui.selectable_label(sel, r.component.name()).on_hover_text(id).clicked() {
                 view.doc_selected = Some(id.to_owned());
             }
-            ui.label(kind_text(&r.component));
-            ui.label(status_text(status));
-            ui.label(if users.is_empty() { "-".to_owned() } else { users.join(", ") });
+            list_row(ui, kind_text(&r.component));
+            list_row(ui, status_text(status));
+            list_row(ui, if users.is_empty() { "-".to_owned() } else { users.join(", ") });
             ui.end_row();
         }
     });

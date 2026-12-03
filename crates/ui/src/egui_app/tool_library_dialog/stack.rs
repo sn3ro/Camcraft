@@ -35,6 +35,7 @@ use camcraft_app::tool_assembly as ta;
 pub(crate) use crate::state::candidates;
 use crate::egui_app::fields::numeric::{Field, add};
 use crate::state::{ComponentAction, StackDraft, StackValues, State, SwapOffer};
+use crate::egui_app::layout::{button, button_enabled, list_row};
 
 pub(crate) const HEADING: &str = "Component stack";
 pub(crate) const ADD: &str = "Add component";
@@ -82,16 +83,16 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
         ui.weak("No component stack: the tool is standalone.");
     } else {
         egui::Grid::new("tool_library_stack").striped(true).show(ui, |ui| {
-            let columns = HEADS.map(|h| ui.label(RichText::new(h).strong()).id);
-            ui.label("");
+            let columns = HEADS.map(|h| list_row(ui, RichText::new(h).strong()).id);
+            list_row(ui, "");
             ui.end_row();
             for (i, link) in draft.links.iter_mut().enumerate() {
                 let row = derived.rows.iter().find(|(r, _, _)| r.component.id() == link.component);
-                ui.label(i.saturating_add(1).to_string());
-                let component = ui.label(row.map_or_else(|| format!("{} (not in the document)", link.component), |(r, _, _)| r.component.name().to_owned()));
+                list_row(ui, i.saturating_add(1).to_string());
+                let component = list_row(ui, row.map_or_else(|| format!("{} (not in the document)", link.component), |(r, _, _)| r.component.name().to_owned()));
                 match link.mount.as_mut() {
                     Some(m) => {
-                        ui.label(m.port.clone().unwrap_or_else(|| "-".to_owned()));
+                        list_row(ui, m.port.clone().unwrap_or_else(|| "-".to_owned()));
                         // #5038: the seam's commit policy - focus without typing writes nothing.
                         add(ui, &mut m.z_rot_deg, -360.0..=360.0, Field::new(1.0))
                             .labelled_by(columns[3])
@@ -104,12 +105,12 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
                         m.projection_mm = (p > 0.0).then_some(p);
                     }
                     None => {
-                        ui.label("spindle");
-                        ui.label("-");
-                        ui.label("-");
+                        list_row(ui, "spindle");
+                        list_row(ui, "-");
+                        list_row(ui, "-");
                     }
                 }
-                ui.label(row.map_or("-", |(_, s, _)| super::components::status_text(s)));
+                list_row(ui, row.map_or("-", |(_, s, _)| super::components::status_text(s)));
                 ui.horizontal(|ui| {
                     if let Some((r, _, users)) = row
                         && ui
@@ -131,7 +132,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
     let offer = &view.offer;
     let mut add = None;
     ui.horizontal_wrapped(|ui| {
-        let label = ui.label(ADD);
+        let label = list_row(ui, ADD);
         egui::ComboBox::from_id_salt("tool_library_stack_add")
             .selected_text(if offer.is_empty() { "nothing fits" } else { "choose a part" })
             .show_ui(ui, |ui| {
@@ -144,7 +145,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
             .response
             .labelled_by(label.id)
             .on_hover_text("the document's components that fit; add parts to the document on the My library page");
-        if ui.add_enabled(!draft.links.is_empty(), egui::Button::new(REMOVE)).clicked() {
+        if button_enabled(ui, !draft.links.is_empty(), REMOVE).clicked() {
             draft.links.pop();
         }
     });
@@ -187,7 +188,7 @@ fn swap_menu(ui: &mut Ui, name: &str, applied: bool, offers: &[SwapOffer], swap:
     ui.add_enabled_ui(enabled, |ui| {
         ui.menu_button(swap_label(name), |ui| {
             for (text, links) in offers {
-                if ui.button(text).clicked() {
+                if button(ui, text).clicked() {
                     *swap = Some(links.clone());
                     ui.close();
                 }
@@ -205,14 +206,14 @@ fn values_row(ui: &mut Ui, values: Option<&Result<StackValues, String>>, applied
         None => {}
         Some(Ok(v)) => {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{GAUGE}: {:.3} mm", v.gauge_len));
+                list_row(ui, format!("{GAUGE}: {:.3} mm", v.gauge_len));
                 if let Some(l) = v.lathe {
-                    ui.label(format!("{INSCRIBED}: {:.3} mm", v.diameter));
-                    ui.label(format!("{NOSE}: {:.3} mm", l.nose_radius));
-                    ui.label(format!("{ORIENTATION}: {}", l.orientation.map_or_else(|| "-".to_owned(), |q| q.to_string())));
+                    list_row(ui, format!("{INSCRIBED}: {:.3} mm", v.diameter));
+                    list_row(ui, format!("{NOSE}: {:.3} mm", l.nose_radius));
+                    list_row(ui, format!("{ORIENTATION}: {}", l.orientation.map_or_else(|| "-".to_owned(), |q| q.to_string())));
                 } else {
-                    ui.label(format!("{DIAMETER}: {:.3} mm", v.diameter));
-                    ui.label(format!("{CORNER}: {:.3} mm", v.corner_r));
+                    list_row(ui, format!("{DIAMETER}: {:.3} mm", v.diameter));
+                    list_row(ui, format!("{CORNER}: {:.3} mm", v.corner_r));
                 }
                 if !applied {
                     ui.weak("(from the stack edits; not applied)");

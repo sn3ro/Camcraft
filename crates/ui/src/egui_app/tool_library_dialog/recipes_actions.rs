@@ -14,6 +14,7 @@ use camcraft_app::tools::WorkMaterial;
 
 use super::recipes_fill::{add_material, addable, copy_rows, copyable, suggest, suggest_refusal};
 use crate::state::State;
+use crate::egui_app::layout::{button};
 
 /// The menu button that adds a row for a material.
 pub(crate) const ADD: &str = "Add material…";
@@ -39,7 +40,7 @@ fn add_button(ui: &mut Ui, state: &mut State) {
     ui.add_enabled_ui(!offers.is_empty(), |ui| {
         ui.menu_button(ADD, |ui| {
             for m in &offers {
-                if ui.button(m.label()).clicked() {
+                if button(ui, m.label()).clicked() {
                     if add_material(&mut state.tool_ui, *m) {
                         state.status = format!("{} row added - Apply writes it to the tool", m.label());
                     }
@@ -80,7 +81,7 @@ fn suggest_button(ui: &mut Ui, state: &mut State, stock: Option<WorkMaterial>) {
         ui.menu_button(SUGGEST, |ui| {
             for m in &offers {
                 let text = if Some(*m) == stock { format!("{} {}", super::recipes_tab::STAR, m.label()) } else { m.label().to_owned() };
-                if ui.button(text).clicked() {
+                if button(ui, text).clicked() {
                     pick = Some(*m);
                     ui.close();
                 }

@@ -9,6 +9,7 @@ use egui::Ui;
 
 use crate::state::{ComponentGroup, ErrorScope, State, ToolSource, group_of};
 use camcraft_app::tool_numbers;
+use crate::egui_app::layout::{button, list_row};
 
 /// What the user picked in the rail this frame.
 pub(super) enum Pick {
@@ -30,7 +31,7 @@ pub(crate) const LIBRARY: &str = "My library";
 pub(super) fn draw(ui: &mut Ui, state: &mut State) -> Option<Pick> {
     let open = state.tool_library.as_ref().and_then(|v| v.open_tool()).unwrap_or_default().to_owned();
     let mut pick = None;
-    if ui.button("All tools").on_hover_text("close the editor and show the full list").clicked() {
+    if button(ui, "All tools").on_hover_text("close the editor and show the full list").clicked() {
         pick = Some(Pick::List);
     }
     ui.separator();
@@ -51,7 +52,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) -> Option<Pick> {
                 let number = numbers.iter().find(|(n, _)| *n == name).map(|(_, t)| *t);
                 ui.horizontal(|ui| {
                     super::super::tool_icons::glyph(ui, super::super::tool_icons::catalog_row_icon(&tool));
-                    ui.label(number.map_or_else(|| "T?".to_owned(), |t| format!("T{t}")));
+                    list_row(ui, number.map_or_else(|| "T?".to_owned(), |t| format!("T{t}")));
                     if ui.selectable_label(name == open, name.as_str()).clicked() && name != open {
                         pick = Some(Pick::Tool(name.clone()));
                     }

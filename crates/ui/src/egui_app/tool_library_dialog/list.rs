@@ -25,6 +25,7 @@ use camcraft_app::tools::Tool;
 use camcraft_app::units::{self, Unit};
 use camcraft_app::model;
 use egui::{RichText, Ui};
+use crate::egui_app::layout::{list_row, small_button};
 
 /// The text when no row matches the search and the category.
 pub(crate) const NO_MATCH: &str = "No tools match the filters.";
@@ -122,7 +123,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if shown.is_empty() {
-                        ui.label(NO_MATCH);
+                        list_row(ui, NO_MATCH);
                     } else {
                         rows(ui, state, source, &shown);
                     }
@@ -153,7 +154,7 @@ fn rows(ui: &mut Ui, state: &mut State, source: ToolSource, rows: &[&ToolRow]) {
     let mut add: Option<(String, Tool)> = None;
     egui::Grid::new("tool_library_rows").spacing([8.0, 6.0]).show(ui, |ui| {
         for h in heads(u) {
-            ui.label(RichText::new(h).weak());
+            list_row(ui, RichText::new(h).weak());
         }
         ui.end_row();
         for r in rows {
@@ -161,9 +162,9 @@ fn rows(ui: &mut Ui, state: &mut State, source: ToolSource, rows: &[&ToolRow]) {
             if source == ToolSource::Document {
                 super::thumbs::draw(ui, &r.name, t, r.holder.is_some());
             } else {
-                ui.label("");
+                list_row(ui, "");
             }
-            ui.label(r.number.map_or_else(|| "-".to_owned(), |n| n.to_string()));
+            list_row(ui, r.number.map_or_else(|| "-".to_owned(), |n| n.to_string()));
             if source == ToolSource::Document {
                 if ui.selectable_label(false, r.name.as_str()).on_hover_text("edit this tool in this window").clicked() {
                     edit = Some(r.name.clone());
@@ -172,33 +173,33 @@ fn rows(ui: &mut Ui, state: &mut State, source: ToolSource, rows: &[&ToolRow]) {
                 // The kind's glyph and the name share one cell (#661).
                 ui.horizontal(|ui| {
                     tool_icons::glyph(ui, tool_icons::catalog_row_icon(t));
-                    ui.label(r.name.as_str());
+                    list_row(ui, r.name.as_str());
                 });
             }
-            ui.label(kind_name(t.kind));
-            ui.label(compact(t.diameter, u));
-            ui.label(compact(t.flute_len, u));
-            ui.label(t.flutes.map_or_else(|| "-".to_owned(), |z| z.to_string()));
+            list_row(ui, kind_name(t.kind));
+            list_row(ui, compact(t.diameter, u));
+            list_row(ui, compact(t.flute_len, u));
+            list_row(ui, t.flutes.map_or_else(|| "-".to_owned(), |z| z.to_string()));
             // #4456: "BT40 ER32 x 70", as the mock-up shows the holder.
-            ui.label(match (r.holder.as_deref(), r.gauge) {
+            list_row(ui, match (r.holder.as_deref(), r.gauge) {
                 (Some(h), Some(g)) => format!("{h} x {}", compact(g, u)),
                 (Some(h), None) => h.to_owned(),
                 (None, _) => "-".to_owned(),
             });
-            ui.label(r.gauge.map_or_else(|| "-".to_owned(), |g| compact(g, u)))
+            list_row(ui, r.gauge.map_or_else(|| "-".to_owned(), |g| compact(g, u)))
                 .on_hover_text("the holder's gauge length plus the stick-out (a tool in a library holder only)");
-            ui.label(t.cutting.len().to_string()).on_hover_text("the cutting data rows: one for each workpiece material");
+            list_row(ui, t.cutting.len().to_string()).on_hover_text("the cutting data rows: one for each workpiece material");
             match source {
                 ToolSource::Catalog if r.in_document => {
                     ui.weak(IN_DOCUMENT).on_hover_text("the document has a tool of this name");
                 }
                 ToolSource::Catalog => {
-                    if ui.small_button(ADD).on_hover_text("put this catalog tool into the document (one undo step)").clicked() {
+                    if small_button(ui, ADD).on_hover_text("put this catalog tool into the document (one undo step)").clicked() {
                         add = Some((r.name.clone(), t.clone()));
                     }
                 }
                 _ => {
-                    ui.label("");
+                    list_row(ui, "");
                 }
             }
             ui.end_row();

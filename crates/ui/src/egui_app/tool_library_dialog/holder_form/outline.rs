@@ -21,6 +21,8 @@ use camcraft_app::schema::DocumentComponent;
 use camcraft_app::spun::SpunPoint;
 
 use crate::state::{ComponentAction, ErrorScope, State};
+use crate::egui_app::layout::{button, list_row, small_button};
+use crate::egui_app::fields::numeric;
 
 pub(crate) const APPLY: &str = "Apply outline";
 pub(crate) const CANCEL: &str = "Cancel outline";
@@ -139,19 +141,19 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, row: &DocumentComponent) -> b
     let Some(mut pts) = draft(ui.ctx(), &id) else {
         return false;
     };
-    ui.label(RichText::new(HEADING).small().weak());
+    list_row(ui, RichText::new(HEADING).small().weak());
     ui.weak("height from the body's foot (the nose face) and radius, mm; the first and the last point stand on the axis");
     let n = pts.len();
     let mut drop = None;
     egui::Grid::new(("holder_outline_points", &id)).num_columns(4).show(ui, |ui| {
         for (i, p) in pts.iter_mut().enumerate() {
             let k = i + 1;
-            ui.label(format!("Point {k}"));
-            let z = egui::DragValue::new(&mut p.z).speed(0.1).range(0.0..=1000.0).max_decimals(3);
-            named(ui.add(z), &height(k));
-            let r = egui::DragValue::new(&mut p.r).speed(0.1).range(0.0..=1000.0).max_decimals(3);
-            named(ui.add(r), &radius(k));
-            if i > 0 && i + 1 < n && n > 3 && ui.small_button("−").on_hover_text(remove(k)).clicked() {
+            list_row(ui, format!("Point {k}"));
+            // #1122: the seam's number field (#5038): focus without typing writes nothing.
+            let field = || numeric::Field { max_decimals: Some(3), ..numeric::Field::new(0.1) };
+            named(numeric::add(ui, &mut p.z, 0.0..=1000.0, field()), &height(k));
+            named(numeric::add(ui, &mut p.r, 0.0..=1000.0, field()), &radius(k));
+            if i > 0 && i + 1 < n && n > 3 && small_button(ui, "−").on_hover_text(remove(k)).clicked() {
                 drop = Some(i);
             }
             ui.end_row();
@@ -166,11 +168,11 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, row: &DocumentComponent) -> b
     }
     let (mut apply, mut cancel) = (false, false);
     ui.horizontal(|ui| {
-        if ui.button(ADD).on_hover_text("a new point halfway along the last side").clicked() {
+        if button(ui, ADD).on_hover_text("a new point halfway along the last side").clicked() {
             add_point(&mut pts);
         }
-        apply = ui.button(APPLY).on_hover_text("land the outline; each tool built from the holder follows (one undo step)").clicked();
-        cancel = ui.button(CANCEL).on_hover_text("drop the outline changes").clicked();
+        apply = button(ui, APPLY).on_hover_text("land the outline; each tool built from the holder follows (one undo step)").clicked();
+        cancel = button(ui, CANCEL).on_hover_text("drop the outline changes").clicked();
     });
     let unchanged = row.geometry.body().is_some_and(|b| b.profile().points() == pts.as_slice());
     if cancel || (apply && unchanged) {

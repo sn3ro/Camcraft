@@ -1,10 +1,11 @@
 //! #4457: holder navigation in the edit form, in the Holders page's
 //! taper order. Provenance: our own layout over the existing holder list.
 
-use egui::{Button, Ui};
+use egui::Ui;
 
 use super::super::holders;
 use crate::state::State;
+use crate::egui_app::layout::{selectable_row};
 
 pub(in crate::egui_app) const HEADING: &str = "Holders by taper";
 
@@ -33,15 +34,13 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State, selected: &str, height: f32) 
                 if let Some(group) = user.get(taper) {
                     for holder in group {
                         let active = holder.id() == selected;
-                        let row = Button::selectable(active, holder.name()).truncate();
-                        if ui.add(row).on_hover_text(format!("Edit {}", holder.name())).clicked() && !active {
+                        if selectable_row(ui, active, holder.name()).on_hover_text(format!("Edit {}", holder.name())).clicked() && !active {
                             pick = Some(Pick::User(holder.id().to_owned()));
                         }
                     }
                 }
                 for holder in rows.iter().filter(|r| r.taper == taper) {
-                    let row = Button::selectable(false, format!("{} (built-in)", holder.name)).truncate();
-                    if ui.add(row).on_hover_text(format!("Open {} (read-only)", holder.name)).clicked() {
+                    if selectable_row(ui, false, format!("{} (built-in)", holder.name)).on_hover_text(format!("Open {} (read-only)", holder.name)).clicked() {
                         pick = Some(Pick::BuiltIn(holder.name.clone()));
                     }
                 }

@@ -25,7 +25,7 @@ use camcraft_app::tools::{ToolKind, ToolMaterial, WorkMaterial};
 use camcraft_app::units::Unit;
 
 use super::super::fields::combo;
-use super::super::layout::{prop_row, prop_row_hint};
+use super::super::layout::{list_row, list_row_wrapped, prop_row, prop_row_hint};
 use super::super::tool_cutting_rows::{Extra, cutting_rows, cutting_rows_with};
 use super::recipes_derived::derived_line;
 use crate::state::DerivedKey;
@@ -69,10 +69,10 @@ fn rows(ui: &mut Ui, state: &mut State) {
     super::help::show(ui, super::help::RECIPES_HELP);
     let lead = |ui: &mut Ui, row: &CuttingRow| {
         if is_marked(row, stock, named) {
-            ui.label(RichText::new(STAR).color(ui.visuals().text_color()))
+            list_row(ui, RichText::new(STAR).color(ui.visuals().text_color()))
                 .on_hover_text("the row that operations on the stock material take");
         } else {
-            ui.label("");
+            list_row(ui, "");
         }
     };
     let lines = derived(state, u);
@@ -153,7 +153,7 @@ pub(crate) fn units_note(u: Unit) -> String {
 /// A dimmed line of the tab (the form's `hint` would turn into the
 /// tooltip of the row above).
 fn note(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).weak()).wrap());
+    list_row_wrapped(ui, RichText::new(text).weak());
 }
 
 /// The tool's edge material and flute count: the inputs of the feed per

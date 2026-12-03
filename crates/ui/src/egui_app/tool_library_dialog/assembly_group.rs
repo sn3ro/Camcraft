@@ -21,6 +21,7 @@ use camcraft_app::holder_library::{self, Clamp, HolderEntry};
 use camcraft_app::units::{self, Unit};
 
 use crate::state::{State, is_spun_kind};
+use crate::egui_app::layout::{list_row};
 
 /// The group's heading, and its AccessKit name.
 pub(crate) const HEADING: &str = "ASSEMBLY: HOW THIS TOOL SITS IN A HOLDER";
@@ -42,12 +43,12 @@ fn bad_ink() -> Color32 {
 
 pub(super) fn draw(ui: &mut Ui, state: &mut State) {
     ui.add_space(8.0);
-    ui.label(egui::RichText::new(HEADING).small().weak())
+    list_row(ui, egui::RichText::new(HEADING).small().weak())
         .on_hover_text("the holder, its gauge length and the stick-out; the clamping check and the clearance read them");
     super::help::show(ui, super::help::ASSEMBLY_HELP);
     ui.separator();
     if !state.tool_ui.exists {
-        ui.label("Add the tool first, then choose its holder.");
+        list_row(ui, "Add the tool first, then choose its holder.");
         return;
     }
     let u = state.units();
@@ -56,7 +57,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
         notes(ui, state, u);
         super::super::tool_holder_picker::apply_holder_button(ui, state);
     } else {
-        ui.label("A turning tool takes no library holder: import its holder in the Body section, or build the tool from linked parts in the Component stack.");
+        list_row(ui, "A turning tool takes no library holder: import its holder in the Body section, or build the tool from linked parts in the Component stack.");
     }
     // #3898: the tool's component stack (the document's shared parts).
     super::stack::draw(ui, state);
@@ -84,7 +85,7 @@ fn notes(ui: &mut Ui, state: &mut State, u: Unit) {
     let (gauge, projection, reseeded) = (d.gauge, d.projection, d.reseeded);
     let l = |v: f64| format!("{} {}", short(v, u), u.suffix());
     super::super::layout::prop_row_hint(ui, GAUGE, "from the gauge line to the tool tip: the holder's gauge length plus the stick-out", |ui| {
-        ui.label(l(gauge + projection))
+        list_row(ui, l(gauge + projection))
     });
     let shank = state.tool_ui.shank_d;
     let resolved = holder_library::resolve(&entry, shank);
@@ -98,7 +99,7 @@ fn notes(ui: &mut Ui, state: &mut State, u: Unit) {
     let check = clamp_check(&entry, resolved.as_ref().map_err(ToString::to_string), shank, u);
     let inks = super::super::colorvision::text_inks(ui, &state.world);
     match &check {
-        Ok(text) => ui.label(text),
+        Ok(text) => list_row(ui, text),
         Err(text) => ui.colored_label(inks.error, text),
     };
     if reseeded {

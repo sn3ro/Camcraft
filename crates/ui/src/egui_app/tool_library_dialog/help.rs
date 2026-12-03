@@ -14,6 +14,7 @@ use camcraft_app::operation::{self, OpStatus};
 use camcraft_app::model;
 
 use crate::state::State;
+use crate::egui_app::layout::{list_row_wrapped};
 
 /// The help line under the CUTTER heading.
 pub(crate) const CUTTER_HELP: &str = "Cutter geometry changes the toolpaths of every operation that uses this tool.";
@@ -71,7 +72,7 @@ pub(crate) fn users(state: &State, name: &str) -> Users {
 /// One help or hint line (nothing for an empty text).
 pub(crate) fn show(ui: &mut egui::Ui, text: &str) {
     if !text.is_empty() {
-        ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
+        list_row_wrapped(ui, egui::RichText::new(text).weak());
     }
 }
 

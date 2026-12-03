@@ -135,3 +135,56 @@ fn the_machine_seam_helpers_keep_input_size_and_clicks() {
     assert_eq!(h.state().filled_hits, 1, "an enabled filled button takes a click");
     assert_eq!(h.state().off_hits, 0, "a greyed-out button takes no click");
 }
+
+#[derive(Default)]
+struct ToolLibraryProbe {
+    on: bool,
+    off: bool,
+    row_hits: usize,
+    glyph_hits: usize,
+}
+
+/// The helpers that the tool library added draw what `ui.add` drew: a
+/// tick takes a click only while it is enabled, a pick-list row and a
+/// frameless glyph take clicks, and a rule draws between two columns.
+#[test]
+fn the_tool_library_seam_helpers_keep_ticks_rows_and_glyphs() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = Harness::builder().with_size(egui::Vec2::new(480.0, 240.0)).build_ui_state(
+        |ui, p: &mut ToolLibraryProbe| {
+            super::checkbox_enabled(ui, true, &mut p.on, "Convert T1");
+            super::checkbox_enabled(ui, false, &mut p.off, "Convert T2");
+            if super::selectable_row(ui, false, "BT40 holder").clicked() {
+                p.row_hits += 1;
+            }
+            ui.horizontal(|ui| {
+                super::list_row(ui, "left");
+                super::vertical_rule(ui, 40.0);
+                super::list_row(ui, "right");
+            });
+            let g = super::glyph_button(ui, "×");
+            g.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, "Close window"));
+            if g.clicked() {
+                p.glyph_hits += 1;
+            }
+        },
+        ToolLibraryProbe::default(),
+    );
+    h.run();
+
+    h.get_by_role_and_label(Role::CheckBox, "Convert T1").click();
+    h.get_by_role_and_label(Role::CheckBox, "Convert T2").click();
+    h.get_by_label("BT40 holder").click();
+    h.get_by_role_and_label(Role::Button, "Close window").click();
+    h.run();
+    let p = h.state();
+    assert!(p.on, "an enabled tick takes a click");
+    assert!(!p.off, "a greyed-out tick takes no click");
+    assert_eq!(p.row_hits, 1, "a pick-list row takes a click");
+    assert_eq!(p.glyph_hits, 1, "the glyph button takes a click");
+    let (l, r) = (h.get_by_label("left").rect(), h.get_by_label("right").rect());
+    assert!(r.left() - l.right() >= 8.0, "the rule keeps its width between the columns: {l:?} {r:?}");
+}

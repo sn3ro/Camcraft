@@ -85,6 +85,7 @@ use egui::{Id, Ui};
 
 use crate::actions;
 use crate::state::{LibraryPage, State, ToolEditorTab, UiTarget};
+use crate::egui_app::layout::{vertical_rule};
 
 /// The window's title, and its AccessKit name.
 pub(crate) const TITLE: &str = "Tool library";
@@ -348,7 +349,7 @@ fn editor(ui: &mut Ui, state: &mut State) {
                 });
                 // A plain separator would take the whole height left in
                 // the window and push Apply out of it: this one is col_h.
-                ui.add_sized([8.0, col_h], egui::Separator::default().vertical());
+                vertical_rule(ui, col_h);
                 ui.vertical(|ui| {
                     ui.set_width(preview_w);
                     preview::draw(ui, state, face, egui::Vec2::new(preview_w, col_h));

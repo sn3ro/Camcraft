@@ -29,6 +29,7 @@ use camcraft_app::holder_library::{ER_SIZES, HolderEntry, HolderShape, ShapeClam
 
 use super::component_edit::{changed, close, current, open};
 use crate::state::{ComponentAction, ComponentDraft, ErrorScope, State};
+use crate::egui_app::layout::{button_enabled, list_row, text_field};
 
 pub(in crate::egui_app) mod rail;
 pub(crate) mod outline;
@@ -172,7 +173,7 @@ pub(super) fn duplicate(state: &mut State) {
 /// A value row: the label, the input (`mm`) and the unit.
 fn number(ui: &mut Ui, label: &str, v: &mut f64, enabled: bool, why: &str) -> bool {
     use crate::egui_app::fields::numeric::{Field, add};
-    let l = ui.label(label);
+    let l = list_row(ui, label);
     let r = ui
         .add_enabled_ui(enabled, |ui| {
             // #5038: the seam's commit policy - focus without typing writes nothing.
@@ -230,7 +231,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
                     outline_buttons(ui, state, &row, clean);
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("USED BY {}", super::holder_view::count(users.len()).to_uppercase())).small().weak());
+                list_row(ui, RichText::new(format!("USED BY {}", super::holder_view::count(users.len()).to_uppercase())).small().weak());
                 if users.is_empty() {
                     ui.weak("No tool stack uses this holder.");
                 }
@@ -286,7 +287,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
 pub(super) fn outline_buttons(ui: &mut Ui, state: &mut State, row: &camcraft_app::schema::DocumentComponent, clean: bool) {
     let why = if clean { state.in_browser(crate::browser_files::NEEDS_PICKER) } else { Some(OUTLINE_DIRTY) };
     ui.horizontal(|ui| {
-        let edit = ui.add_enabled(clean, egui::Button::new(EDIT_OUTLINE)).on_disabled_hover_text(OUTLINE_DIRTY);
+        let edit = button_enabled(ui, clean, EDIT_OUTLINE).on_disabled_hover_text(OUTLINE_DIRTY);
         if edit.on_hover_text("edit the outline point by point; each tool that uses the holder follows").clicked() {
             outline::open(ui.ctx(), row);
         }
@@ -300,13 +301,13 @@ pub(super) fn outline_buttons(ui: &mut Ui, state: &mut State, row: &camcraft_app
 /// The name and the three sections; a change lands in the draft only.
 fn fields(ui: &mut Ui, name: &mut String, s: &mut HolderShape, largest_d: Option<f64>) {
     egui::Grid::new("tool_library_holder_name").num_columns(2).show(ui, |ui| {
-        let l = ui.label(NAME);
-        ui.add(egui::TextEdit::singleline(name).desired_width(220.0)).labelled_by(l.id);
+        let l = list_row(ui, NAME);
+        text_field(ui, egui::TextEdit::singleline(name).desired_width(220.0)).labelled_by(l.id);
         ui.end_row();
     });
     section(ui, "MACHINE SIDE");
     egui::Grid::new("tool_library_holder_machine").num_columns(2).show(ui, |ui| {
-        let l = ui.label(TAPER);
+        let l = list_row(ui, TAPER);
         egui::ComboBox::from_id_salt("holder_taper").selected_text(s.taper.name).show_ui(ui, |ui| {
             for t in tapers() {
                 ui.selectable_value(&mut s.taper, t, t.name);
@@ -318,7 +319,7 @@ fn fields(ui: &mut Ui, name: &mut String, s: &mut HolderShape, largest_d: Option
     });
     section(ui, "TOOL SIDE");
     egui::Grid::new("tool_library_holder_tool").num_columns(3).show(ui, |ui| {
-        let l = ui.label(CLAMP);
+        let l = list_row(ui, CLAMP);
         let mut clamp = s.clamp;
         egui::ComboBox::from_id_salt("holder_clamp").selected_text(clamp_text(clamp)).show_ui(ui, |ui| {
             for c in ER_SIZES.iter().map(|e| ShapeClamp::Er(*e)).chain([ShapeClamp::Weldon, ShapeClamp::Shrink]) {
@@ -351,8 +352,8 @@ fn fields(ui: &mut Ui, name: &mut String, s: &mut HolderShape, largest_d: Option
             s.largest_d = s.nose_d;
         }
         // The outline's widest section, as the drawing states it.
-        ui.label(LARGEST);
-        ui.label(largest_d.map_or_else(|| "-".to_owned(), largest_text)).on_hover_text("the flange or the body, whichever is wider");
+        list_row(ui, LARGEST);
+        list_row(ui, largest_d.map_or_else(|| "-".to_owned(), largest_text)).on_hover_text("the flange or the body, whichever is wider");
         ui.weak("mm");
         ui.end_row();
     });
@@ -380,5 +381,5 @@ fn set_clamp(s: &mut HolderShape, clamp: ShapeClamp) {
 
 fn section(ui: &mut Ui, head: &str) {
     ui.add_space(4.0);
-    ui.label(RichText::new(head).small().weak());
+    list_row(ui, RichText::new(head).small().weak());
 }
