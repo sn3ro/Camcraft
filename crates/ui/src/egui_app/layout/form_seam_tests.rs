@@ -46,7 +46,7 @@ fn the_guard_counts_a_raw_call_split_over_two_lines() {
 #[test]
 fn form_seam_guard_covers_only_the_migrated_families() {
     let names: Vec<_> = FAMILIES.iter().map(|f| f.name).collect();
-    assert_eq!(names, ["holes", "turning", "multi-axis", "2D", "3D", "operation tabs", "machine", "tool library"], "unmigrated families must not block a migration");
+    assert_eq!(names, ["holes", "turning", "multi-axis", "2D", "3D", "operation tabs", "machine", "tool library", "fixtures"], "unmigrated families must not block a migration");
     assert!(FAMILIES.iter().all(|f| f.max_raw == 0), "a migrated family has no raw call");
     let files = |i: usize| FAMILIES[i].sources.iter().map(|(name, _)| *name).collect::<Vec<_>>();
     assert_eq!(files(0), ["holes_page.rs", "thread_page.rs"]);
@@ -56,6 +56,7 @@ fn form_seam_guard_covers_only_the_migrated_families() {
     assert_eq!(files(4), ["mill3d_page.rs", "undercut_page.rs"]);
     assert_eq!(files(6).len(), 8, "the machine family: {:?}", files(6));
     assert_eq!(files(7).len(), 34, "the tool library family: {:?}", files(7));
+    assert_eq!(files(8).len(), 11, "the fixtures family: {:?}", files(8));
     assert_eq!(files(5), ["op_page.rs", "op_page/header.rs", "geo_page.rs", "boundary.rs", "heights_page.rs", "feeds_page.rs"]);
 }
 

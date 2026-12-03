@@ -20,7 +20,7 @@ use camcraft_app::{fixture, model, units};
 
 use crate::state::{CommandKind, FixtureUi, State, euler_deg, quat_yaw_deg};
 
-use super::layout::prop_row;
+use super::layout::{checkbox, list_row, prop_row, small_button};
 use super::fields::{num_plain_row, num_row};
 
 const FIXED_HELP: &str = "On: a table or tailstock - it stands still while a rotary turns the part, \
@@ -50,7 +50,7 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str, loc: &Location, fi
         if ui.selectable_label(is_draft, name).clicked() {
             state.fixture_ui = draft_of(name, loc);
         }
-        ui.label(format!(
+        list_row(ui, format!(
             "{}, {}, {}  {}",
             units::len(loc.pos.x, u, 2),
             units::len(loc.pos.y, u, 2),
@@ -70,10 +70,10 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str, loc: &Location, fi
         }
         // #561: put the part in this fixture by mates.
         super::locate_form::arm_button(ui, state, "Locate part…", name, None);
-        if ui.small_button("Unmark").clicked() {
+        if small_button(ui, "Unmark").clicked() {
             state.pending.push_back(CommandKind::UntagFixture(name.to_owned()));
         }
-        if ui.small_button("Delete").clicked() {
+        if small_button(ui, "Delete").clicked() {
             state.pending.push_back(CommandKind::DeleteFixture(name.to_owned()));
         }
     });
@@ -85,7 +85,7 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str, loc: &Location, fi
     }
     // #339 slice 4: how the gate judges this steel, and why a box.
     if let Some(m) = state.fixture_mesh_state(name) {
-        ui.label(format!("Collision: {}", m.detail()));
+        list_row(ui, format!("Collision: {}", m.detail()));
     }
     // Whether the steel turns with the part (M13.8 (2)): a chuck rides
     // the rotary, a tailstock or a table stands still and is judged in
@@ -93,7 +93,7 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str, loc: &Location, fi
     // `SetFixtureFixed`, one undo unit, never a poke. Its caption is the
     // checkbox's own text, so it wraps in the pane rather than truncating.
     let mut on = fixed;
-    if ui.checkbox(&mut on, "Fixed (does not turn with the part)").on_hover_text(FIXED_HELP).changed() {
+    if checkbox(ui, &mut on, "Fixed (does not turn with the part)").on_hover_text(FIXED_HELP).changed() {
         state.pending.push_back(CommandKind::SetFixtureFixed { name: name.to_owned(), fixed: on });
     }
     vise_opening(ui, state, name);
@@ -112,7 +112,7 @@ fn vise_opening(ui: &mut Ui, state: &mut State, name: &str) {
         return;
     };
     let u = state.units();
-    ui.label(format!(
+    list_row(ui, format!(
         "Built-in vise {} - opens {} at most",
         params.size,
         units::len(params.max_opening, u, 3)
@@ -123,12 +123,11 @@ fn vise_opening(ui: &mut Ui, state: &mut State, name: &str) {
     });
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        if ui.small_button("Set opening").clicked() {
+        if small_button(ui, "Set opening").clicked() {
             let opening = *state.vise_opening_draft(name, params.opening);
             set = Some((params.with_opening(opening), false));
         }
-        if ui
-            .small_button("Open to stock")
+        if small_button(ui, "Open to stock")
             .on_hover_text("Move the moving jaw against the setup's stock, as the vise stands")
             .clicked()
         {
@@ -171,7 +170,7 @@ fn place_form(ui: &mut Ui, state: &mut State, name: &str) {
     prop_row(ui, "Turn about Z (yaw)", |ui| num_plain_row(ui, &mut d.yaw_deg));
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        if ui.small_button("Apply").clicked() {
+        if small_button(ui, "Apply").clicked() {
             let d = &state.fixture_ui;
             state.pending.push_back(CommandKind::MoveFixture {
                 name: name.to_owned(),
@@ -182,12 +181,12 @@ fn place_form(ui: &mut Ui, state: &mut State, name: &str) {
             });
         }
     });
-    ui.label("Quarter-turns about world axes (apply immediately):");
+    list_row(ui, "Quarter-turns about world axes (apply immediately):");
     for row in [0usize, 3] {
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             for (label, axis, degrees) in &TURNS[row..row + 3] {
-                if ui.small_button(format!("Turn {label}")).clicked() {
+                if small_button(ui, format!("Turn {label}")).clicked() {
                     state.pending.push_back(CommandKind::TurnFixture { name: name.to_owned(), axis: *axis, degrees: *degrees });
                 }
             }

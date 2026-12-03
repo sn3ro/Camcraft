@@ -188,3 +188,19 @@ fn the_tool_library_seam_helpers_keep_ticks_rows_and_glyphs() {
     let (l, r) = (h.get_by_label("left").rect(), h.get_by_label("right").rect());
     assert!(r.left() - l.right() >= 8.0, "the rule keeps its width between the columns: {l:?} {r:?}");
 }
+
+/// The fixtures added `list_row_enabled`: a choice that does not apply
+/// is drawn greyed out, and an enabled one as a plain row.
+#[test]
+fn the_fixture_seam_helper_greys_out_a_row_that_does_not_apply() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut h = Harness::builder().with_size(egui::Vec2::new(320.0, 120.0)).build_ui(|ui| {
+        super::list_row_enabled(ui, false, "Fit to the vise");
+        super::list_row_enabled(ui, true, "Fit to the stock");
+    });
+    h.run();
+    assert!(h.get_by_label("Fit to the vise").accesskit_node().is_disabled(), "a row that does not apply is greyed out");
+    assert!(!h.get_by_label("Fit to the stock").accesskit_node().is_disabled(), "an enabled row is a plain row");
+}

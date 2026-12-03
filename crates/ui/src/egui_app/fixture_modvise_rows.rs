@@ -17,7 +17,7 @@ use camcraft_app::{fixture, model, units};
 use crate::state::{CommandKind, State};
 
 use super::fields::num_row;
-use super::layout::prop_row;
+use super::layout::{button, checkbox, list_row, prop_row, radio_value, small_button};
 
 /// The "Add mod vise pair…" section of plate `name` (grid `def`).
 pub(super) fn pair_rows(ui: &mut Ui, state: &mut State, name: &str, def: &PlateDef) {
@@ -35,7 +35,7 @@ pub(super) fn pair_rows(ui: &mut Ui, state: &mut State, name: &str, def: &PlateD
             }
         });
         ui.horizontal(|ui| {
-            let l = ui.label("Fixed jaw at row");
+            let l = list_row(ui, "Fixed jaw at row");
             egui::ComboBox::from_id_salt(("mod-vise-row", name)).selected_text(plate::row_letters(draft.row)).show_ui(ui, |ui| {
                 for r in 0..g.rows {
                     ui.selectable_value(&mut draft.row, r, plate::row_letters(r));
@@ -43,7 +43,7 @@ pub(super) fn pair_rows(ui: &mut Ui, state: &mut State, name: &str, def: &PlateD
             })
             .response
             .labelled_by(l.id);
-            let l = ui.label("column");
+            let l = list_row(ui, "column");
             egui::ComboBox::from_id_salt(("mod-vise-col", name)).selected_text((draft.col + 1).to_string()).show_ui(ui, |ui| {
                 for c in 0..g.cols {
                     ui.selectable_value(&mut draft.col, c, (c + 1).to_string());
@@ -53,16 +53,16 @@ pub(super) fn pair_rows(ui: &mut Ui, state: &mut State, name: &str, def: &PlateD
             .labelled_by(l.id);
         });
         ui.horizontal(|ui| {
-            ui.label("Jaw faces");
+            list_row(ui, "Jaw faces");
             for (q, label) in ["+Y", "-X", "-Y", "+X"].iter().enumerate() {
-                ui.radio_value(&mut draft.quarter, q as u8, *label);
+                radio_value(ui, &mut draft.quarter, q as u8, *label);
             }
         });
-        ui.checkbox(&mut draft.soft, "Soft jaws");
-        ui.label(
+        checkbox(ui, &mut draft.soft, "Soft jaws");
+        list_row(ui, 
             egui::RichText::new("The adjustable jaw goes on the nearest hole clear of the stock and slides to touch it.").small(),
         );
-        go = ui.button("Place pair").clicked();
+        go = button(ui, "Place pair").clicked();
     });
     if go && let Some((fixed, adjustable)) = draft.blocks() {
         state.pending.push_back(CommandKind::PlaceModVisePair {
@@ -90,7 +90,7 @@ pub(super) fn block_line(ui: &mut Ui, state: &mut State, name: &str) {
     if j.side == JawSide::Adjustable {
         line.push_str(&format!(", slid {} of {}", units::len(j.slide, u, 3), units::len(j.slot_travel, u, 3)));
     }
-    ui.label(line);
+    list_row(ui, line);
     let mut queued = None;
     egui::CollapsingHeader::new("Edit jaw block…").id_salt(("mod-jaw-edit", name)).show(ui, |ui| {
         let draft = state.mod_jaw_draft(name, &j);
@@ -107,16 +107,15 @@ pub(super) fn block_line(ui: &mut Ui, state: &mut State, name: &str) {
             prop_row(ui, label, |ui| num_row(ui, u, v));
         }
         let mut soft = draft.insert == JawInsert::Soft;
-        if ui.checkbox(&mut soft, "Soft jaw").changed() {
+        if checkbox(ui, &mut soft, "Soft jaw").changed() {
             draft.insert = if soft { JawInsert::Soft } else { JawInsert::Hard };
         }
-        if ui.small_button("Set figures").on_hover_text("Regenerate the block where it stands").clicked() {
+        if small_button(ui, "Set figures").on_hover_text("Regenerate the block where it stands").clicked() {
             queued = Some(CommandKind::SetModJaw { name: name.to_owned(), params: draft.clone() });
         }
     });
     if j.side == JawSide::Adjustable
-        && ui
-            .small_button("Re-fit to stock")
+        && small_button(ui, "Re-fit to stock")
             .on_hover_text("Move this jaw to the hole nearest the stock that clears it and slide it to touch, as the stock stands now")
             .clicked()
     {

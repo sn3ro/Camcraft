@@ -156,3 +156,9 @@ pub fn glyph_button(ui: &mut Ui, glyph: &str) -> Response {
 pub fn vertical_rule(ui: &mut Ui, height: f32) -> Response {
     ui.add_sized([8.0, height], egui::Separator::default().vertical())
 }
+
+/// [`list_row`] greyed out while `enabled` is false (a choice that does
+/// not apply to the picked part).
+pub fn list_row_enabled(ui: &mut Ui, enabled: bool, text: impl Into<WidgetText>) -> Response {
+    ui.add_enabled(enabled, Label::new(text))
+}

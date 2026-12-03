@@ -144,4 +144,23 @@ pub(super) const FAMILIES: &[Family<'_>] = &[
             ("tool_library_dialog/tool_tab.rs", include_str!("../tool_library_dialog/tool_tab.rs")),
         ],
     },
+    // The fixtures: the setup's Fixtures page, its fixture rows and the
+    // fixture dialogs (vise, plate, profile, accessory, library).
+    Family {
+        name: "fixtures",
+        max_raw: 0,
+        sources: &[
+            ("fixture_accessory_dialog.rs", include_str!("../fixture_accessory_dialog.rs")),
+            ("fixture_accessory_rows.rs", include_str!("../fixture_accessory_rows.rs")),
+            ("fixture_library_dialog.rs", include_str!("../fixture_library_dialog.rs")),
+            ("fixture_modvise_rows.rs", include_str!("../fixture_modvise_rows.rs")),
+            ("fixture_plate_dialog.rs", include_str!("../fixture_plate_dialog.rs")),
+            ("fixture_plate_rows.rs", include_str!("../fixture_plate_rows.rs")),
+            ("fixture_profile_dialog.rs", include_str!("../fixture_profile_dialog.rs")),
+            ("fixture_profile_rows.rs", include_str!("../fixture_profile_rows.rs")),
+            ("fixture_rows.rs", include_str!("../fixture_rows.rs")),
+            ("fixtures_page.rs", include_str!("../fixtures_page.rs")),
+            ("fixture_vise_dialog.rs", include_str!("../fixture_vise_dialog.rs")),
+        ],
+    },
 ];

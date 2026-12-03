@@ -21,6 +21,7 @@ use super::fields::{num_by, num_plain_by};
 use super::fixture_accessory_dialog::AccessoryAct;
 use super::fixture_profile_dialog::ProfileDialogAct;
 use super::fixture_vise_dialog::ViseAct;
+use crate::egui_app::layout::{button, button_enabled, checkbox, list_row, radio_value, text_field};
 
 /// What a click asked for; applied after the dialog is drawn.
 enum Act {
@@ -66,39 +67,39 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
         match dialog {
             FixtureLibDialog::Save(d) => {
                 ui.heading("Save fixture to library");
-                ui.label(RichText::new(&path).small());
+                list_row(ui, RichText::new(&path).small());
                 ui.add_space(4.0);
                 if d.fixtures.is_empty() {
-                    ui.label(format!("{} has no fixtures to save.", setup_label(&d.setup)));
+                    list_row(ui, format!("{} has no fixtures to save.", setup_label(&d.setup)));
                 }
                 for (name, on) in &mut d.fixtures {
-                    ui.checkbox(on, name.as_str());
+                    checkbox(ui, on, name.as_str());
                 }
-                ui.label("Placed by");
-                ui.radio_value(&mut d.datum, DatumChoice::ModelOrigin, "Model origin");
-                ui.radio_value(&mut d.datum, DatumChoice::BottomCentre, "Bottom centre");
-                let l = ui.label("Note");
-                ui.add(TextEdit::singleline(&mut d.note).desired_width(320.0)).labelled_by(l.id);
+                list_row(ui, "Placed by");
+                radio_value(ui, &mut d.datum, DatumChoice::ModelOrigin, "Model origin");
+                radio_value(ui, &mut d.datum, DatumChoice::BottomCentre, "Bottom centre");
+                let l = list_row(ui, "Note");
+                text_field(ui, TextEdit::singleline(&mut d.note).desired_width(320.0)).labelled_by(l.id);
                 if let Some(err) = &d.error {
                     super::error_text::error_text(ui, ui.visuals().error_fg_color, err);
                 }
                 ui.add_space(8.0);
                 if let Some(taken) = &d.confirm_replace {
-                    ui.label(format!("Replace {} in the library?", taken.join(", ")));
+                    list_row(ui, format!("Replace {} in the library?", taken.join(", ")));
                     ui.horizontal(|ui| {
-                        if ui.button("Replace").clicked() {
+                        if button(ui, "Replace").clicked() {
                             act = Some(Act::Save { replace: true });
                         }
-                        if ui.button("Cancel").clicked() {
+                        if button(ui, "Cancel").clicked() {
                             act = Some(Act::Close);
                         }
                     });
                 } else {
                     ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
+                        if button(ui, "Save").clicked() {
                             act = Some(Act::Save { replace: false });
                         }
-                        if ui.button("Cancel").clicked() {
+                        if button(ui, "Cancel").clicked() {
                             act = Some(Act::Close);
                         }
                     });
@@ -133,10 +134,10 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
             }
             FixtureLibDialog::Insert(d) => {
                 ui.heading("Insert from library");
-                ui.label(RichText::new(&path).small());
+                list_row(ui, RichText::new(&path).small());
                 ui.add_space(4.0);
                 if d.rows.is_empty() && d.error.is_none() {
-                    ui.label("The library is empty - save a fixture to it first.");
+                    list_row(ui, "The library is empty - save a fixture to it first.");
                 }
                 ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                     for r in &d.rows {
@@ -150,15 +151,15 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
                         }
                     }
                 });
-                ui.label(format!("Datum at (into {})", setup_label(&d.setup)));
+                list_row(ui, format!("Datum at (into {})", setup_label(&d.setup)));
                 egui::Grid::new("fixture-lib-datum").num_columns(2).show(ui, |ui| {
                     for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
-                        let l = ui.label(*axis);
+                        let l = list_row(ui, *axis);
                         num_by(ui, u, &mut d.pos[k], l.id);
                         ui.end_row();
                     }
                     for (k, axis) in ["Tilt about X (roll)", "Tilt about Y (pitch)", "Turn about Z (yaw)"].iter().enumerate() {
-                        let l = ui.label(*axis);
+                        let l = list_row(ui, *axis);
                         num_plain_by(ui, &mut d.rpy_deg[k], l.id);
                         ui.end_row();
                     }
@@ -168,27 +169,27 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
                 }
                 ui.add_space(8.0);
                 if let Some(name) = d.confirm_delete.clone() {
-                    ui.label(format!("Delete '{name}' from the library? This edits the file and cannot be undone."));
+                    list_row(ui, format!("Delete '{name}' from the library? This edits the file and cannot be undone."));
                     ui.horizontal(|ui| {
-                        if ui.button("Delete").clicked() {
+                        if button(ui, "Delete").clicked() {
                             act = Some(Act::Delete(name.clone()));
                         }
-                        if ui.button("Keep").clicked() {
+                        if button(ui, "Keep").clicked() {
                             d.confirm_delete = None;
                         }
                     });
                 } else {
                     ui.horizontal(|ui| {
                         let cmd = insert_command(d);
-                        if ui.add_enabled(cmd.is_some(), egui::Button::new("Insert")).clicked()
+                        if button_enabled(ui, cmd.is_some(), "Insert").clicked()
                             && let Some(cmd) = cmd
                         {
                             act = Some(Act::Insert(Box::new(cmd)));
                         }
-                        if ui.add_enabled(d.selected.is_some(), egui::Button::new("Delete from library…")).clicked() {
+                        if button_enabled(ui, d.selected.is_some(), "Delete from library…").clicked() {
                             d.confirm_delete = d.selected.clone();
                         }
-                        if ui.button("Close").clicked() {
+                        if button(ui, "Close").clicked() {
                             act = Some(Act::Close);
                         }
                     });

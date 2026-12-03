@@ -15,6 +15,7 @@ use crate::state::{CommandKind, PlateDraft};
 
 use super::fields::{num_by, num_plain_by};
 use super::fixture_vise_dialog::ViseAct;
+use crate::egui_app::layout::{button, checkbox, list_row, text_field};
 
 /// The Place button's command for this draft.
 #[must_use]
@@ -31,7 +32,7 @@ pub(crate) fn place_command(d: &PlateDraft) -> CommandKind {
 fn grid(ui: &mut Ui, id: &str, u: Unit, rows: Vec<(&str, &mut f64)>) {
     egui::Grid::new(id).num_columns(2).show(ui, |ui| {
         for (label, v) in rows {
-            let l = ui.label(label);
+            let l = list_row(ui, label);
             num_by(ui, u, v, l.id);
             ui.end_row();
         }
@@ -41,7 +42,7 @@ fn grid(ui: &mut Ui, id: &str, u: Unit, rows: Vec<(&str, &mut f64)>) {
 pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut PlateDraft) -> Option<ViseAct> {
     let mut act = None;
     ui.heading("Add fixture plate");
-    ui.label(
+    list_row(ui, 
         RichText::new(
             "A generic grid plate; edit the figures to match yours. Holes are named by row letter (A, B, ... along +Y) \
              and column number (1, 2, ... along +X); A1 is nearest the plate's origin corner.",
@@ -49,7 +50,7 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut PlateDraft) -> Option<ViseAct> 
         .small(),
     );
     ui.add_space(4.0);
-    ui.label("Preset");
+    list_row(ui, "Preset");
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         for (k, row) in plate::PRESETS.iter().enumerate() {
@@ -78,10 +79,10 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut PlateDraft) -> Option<ViseAct> 
         ],
     );
     ui.horizontal(|ui| {
-        let l = ui.label("Thread");
-        ui.add(egui::TextEdit::singleline(&mut p.thread).desired_width(80.0)).labelled_by(l.id);
+        let l = list_row(ui, "Thread");
+        text_field(ui, egui::TextEdit::singleline(&mut p.thread).desired_width(80.0)).labelled_by(l.id);
     });
-    ui.checkbox(&mut d.dowels_on, "Dowel holes");
+    checkbox(ui, &mut d.dowels_on, "Dowel holes");
     if d.dowels_on {
         let w = &mut d.dowels;
         grid(
@@ -97,34 +98,34 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut PlateDraft) -> Option<ViseAct> 
             ],
         );
     }
-    ui.checkbox(&mut d.counterbore_on, "Counterbored holes");
+    checkbox(ui, &mut d.counterbore_on, "Counterbored holes");
     if d.counterbore_on {
         let c = &mut d.counterbore;
         grid(ui, "plate-cbore", u, vec![("Counterbore diameter", &mut c.diameter), ("Counterbore depth", &mut c.depth)]);
     }
-    ui.checkbox(&mut d.on_table, "Lay it on the machine table (centred)");
+    checkbox(ui, &mut d.on_table, "Lay it on the machine table (centred)");
     if !d.on_table {
         egui::Grid::new("plate-place").num_columns(2).show(ui, |ui| {
             for (k, axis) in ["Corner X", "Corner Y", "Top Z"].iter().enumerate() {
-                let l = ui.label(*axis);
+                let l = list_row(ui, *axis);
                 num_by(ui, u, &mut d.pos[k], l.id);
                 ui.end_row();
             }
-            let l = ui.label("Turn about Z (yaw)");
+            let l = list_row(ui, "Turn about Z (yaw)");
             num_plain_by(ui, &mut d.yaw_deg, l.id);
             ui.end_row();
         });
     }
-    ui.label(RichText::new("The collision check sees the plate as a solid slab (holes drawn solid).").small());
+    list_row(ui, RichText::new("The collision check sees the plate as a solid slab (holes drawn solid).").small());
     if let Some(err) = &d.error {
         super::error_text::error_text(ui, ui.visuals().error_fg_color, err);
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button("Place").clicked() {
+        if button(ui, "Place").clicked() {
             act = Some(ViseAct::Place(Box::new(place_command(d))));
         }
-        if ui.button("Cancel").clicked() {
+        if button(ui, "Cancel").clicked() {
             act = Some(ViseAct::Close);
         }
     });

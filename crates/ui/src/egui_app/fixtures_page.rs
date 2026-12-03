@@ -18,7 +18,7 @@ use camcraft_app::{fixture, model, units};
 
 use crate::state::{CommandKind, FixtureUi, State};
 
-use super::layout::group;
+use super::layout::{group, list_row};
 
 /// A button row's height (the WCS page's).
 const BUTTON_H: f32 = 24.0;
@@ -51,7 +51,7 @@ fn holding(
     table: Option<fixture::FixtureBox>,
 ) {
     let u = state.units();
-    ui.label(RichText::new(if fixtures.is_empty() && table.is_none() {
+    list_row(ui, RichText::new(if fixtures.is_empty() && table.is_none() {
         "No workholding modeled: the collision checks see stock and part only."
     } else {
         "Workholding in this setup's collision checks:"
@@ -65,7 +65,7 @@ fn holding(
         ui.separator();
     }
     if let Some(t) = table {
-        ui.label(format!(
+        list_row(ui, format!(
             "Machine/Table  span {} x {}  top Z {}  (from the machine file)",
             units::len(t.max.x - t.min.x, u, 1),
             units::len(t.max.y - t.min.y, u, 1),

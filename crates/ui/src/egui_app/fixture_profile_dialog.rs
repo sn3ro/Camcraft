@@ -10,6 +10,7 @@ use camcraft_app::units::Unit;
 use crate::state::{CommandKind, FixtureProfileDraft, ProfileKindChoice};
 
 use super::fields::{num_by, num_named, num_plain_by, num_plain_named};
+use crate::egui_app::layout::{button, checkbox, list_row, small_button, small_button_enabled};
 
 /// Outcome returned by [`body`] to the modal shell.
 pub(super) enum ProfileDialogAct {
@@ -42,16 +43,16 @@ pub(super) fn spun_points_editor(
         ui.strong("Z");
         ui.strong("R");
         ui.strong("Bulge");
-        ui.label("");
+        list_row(ui, "");
         ui.end_row();
         let can_remove = points.len() > 2;
         for (i, pt) in points.iter_mut().enumerate() {
             let n = i + 1;
-            ui.label(format!("{n}"));
+            list_row(ui, format!("{n}"));
             num_named(ui, u, &mut pt.z, &format!("{id_salt} Z {n}"));
             num_named(ui, u, &mut pt.r, &format!("{id_salt} R {n}"));
             num_plain_named(ui, &mut pt.bulge, &format!("{id_salt} bulge {n}"));
-            if ui.add_enabled(can_remove, egui::Button::new("Remove").small()).clicked() {
+            if small_button_enabled(ui, can_remove, "Remove").clicked() {
                 remove_idx = Some(i);
             }
             ui.end_row();
@@ -60,7 +61,7 @@ pub(super) fn spun_points_editor(
     if let Some(i) = remove_idx {
         points.remove(i);
     }
-    if ui.small_button("Add point").clicked() {
+    if small_button(ui, "Add point").clicked() {
         let next = points.last().copied().unwrap_or(camcraft_app::fixture_profile::SpunPoint::line(0.0, 0.0));
         points.push(camcraft_app::fixture_profile::SpunPoint::line(next.z + 10.0, next.r));
     }
@@ -79,16 +80,16 @@ pub(super) fn extruded_points_editor(
         ui.strong("U");
         ui.strong("V");
         ui.strong("Bulge");
-        ui.label("");
+        list_row(ui, "");
         ui.end_row();
         let can_remove = points.len() > 3;
         for (i, pt) in points.iter_mut().enumerate() {
             let n = i + 1;
-            ui.label(format!("{n}"));
+            list_row(ui, format!("{n}"));
             num_named(ui, u, &mut pt.u, &format!("{id_salt} U {n}"));
             num_named(ui, u, &mut pt.v, &format!("{id_salt} V {n}"));
             num_plain_named(ui, &mut pt.bulge, &format!("{id_salt} bulge {n}"));
-            if ui.add_enabled(can_remove, egui::Button::new("Remove").small()).clicked() {
+            if small_button_enabled(ui, can_remove, "Remove").clicked() {
                 remove_idx = Some(i);
             }
             ui.end_row();
@@ -97,7 +98,7 @@ pub(super) fn extruded_points_editor(
     if let Some(i) = remove_idx {
         points.remove(i);
     }
-    if ui.small_button("Add point").clicked() {
+    if small_button(ui, "Add point").clicked() {
         let next = points.last().copied().unwrap_or(camcraft_app::fixture_profile::ProfilePoint::line(0.0, 0.0));
         points.push(camcraft_app::fixture_profile::ProfilePoint::line(next.u + 10.0, next.v));
     }
@@ -116,7 +117,7 @@ pub(super) fn body(
         ui.selectable_value(&mut d.kind, ProfileKindChoice::Extruded, "Extruded (closed 2D)");
     });
     ui.horizontal(|ui| {
-        let l = ui.label("Fixture name");
+        let l = list_row(ui, "Fixture name");
         ui.text_edit_singleline(&mut d.name).labelled_by(l.id);
     });
     ui.horizontal(|ui| {
@@ -129,18 +130,18 @@ pub(super) fn body(
             act = Some(ProfileDialogAct::LoadDxf);
         }
         if let Some(src) = &d.source_label {
-            ui.label(format!("DXF: {src}"));
+            list_row(ui, format!("DXF: {src}"));
         }
     });
     if d.kind == ProfileKindChoice::Extruded {
         ui.horizontal(|ui| {
-            ui.label("Extrude axis");
+            list_row(ui, "Extrude axis");
             axis_picker(ui, "profile-dlg-axis", &mut d.axis);
         });
         ui.horizontal(|ui| {
-            let l = ui.label("Depth");
+            let l = list_row(ui, "Depth");
             num_by(ui, u, &mut d.depth, l.id);
-            ui.checkbox(&mut d.override_dxf_depth, "Override DXF depth");
+            checkbox(ui, &mut d.override_dxf_depth, "Override DXF depth");
         });
     }
     ui.add_space(4.0);
@@ -153,11 +154,11 @@ pub(super) fn body(
     ui.add_space(4.0);
     egui::Grid::new("profile-dlg-place").num_columns(2).show(ui, |ui| {
         for (k, axis) in ["Origin X", "Origin Y", "Origin Z"].iter().enumerate() {
-            let l = ui.label(*axis);
+            let l = list_row(ui, *axis);
             num_by(ui, u, &mut d.pos[k], l.id);
             ui.end_row();
         }
-        let l = ui.label("Turn about Z (yaw)");
+        let l = list_row(ui, "Turn about Z (yaw)");
         num_plain_by(ui, &mut d.yaw_deg, l.id);
         ui.end_row();
     });
@@ -166,7 +167,7 @@ pub(super) fn body(
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button("Insert").clicked() {
+        if button(ui, "Insert").clicked() {
             act = Some(ProfileDialogAct::Insert(Box::new(CommandKind::InsertProfileFixture {
                 setup: (!d.setup.is_empty()).then(|| d.setup.clone()),
                 name: d.name.clone(),
@@ -175,7 +176,7 @@ pub(super) fn body(
                 yaw_deg: d.yaw_deg,
             })));
         }
-        if ui.button("Cancel").clicked() {
+        if button(ui, "Cancel").clicked() {
             act = Some(ProfileDialogAct::Close);
         }
     });

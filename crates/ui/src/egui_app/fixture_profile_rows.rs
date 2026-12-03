@@ -13,6 +13,7 @@ use crate::state::{CommandKind, State};
 
 use super::fields::num_by;
 use super::fixture_profile_dialog::{axis_picker, extruded_points_editor, spun_points_editor};
+use crate::egui_app::layout::{list_row, small_button};
 
 /// Render profile edit or STEP derive/export controls on fixture `name`'s row.
 pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str) {
@@ -36,15 +37,15 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str) {
     let mut export_dxf = false;
 
     if let Some(step_src) = step {
-        ui.label(format!("STEP solid kept as source ({} bytes)", step_src.len()));
+        list_row(ui, format!("STEP solid kept as source ({} bytes)", step_src.len()));
         if let Some(d) = state.profile_edits.get_mut(name) {
             ui.horizontal(|ui| {
-                if ui.small_button("Derive spun profile").clicked() {
+                if small_button(ui, "Derive spun profile").clicked() {
                     derive_axis = Some(None);
                 }
-                ui.label("Axis");
+                list_row(ui, "Axis");
                 axis_picker(ui, &format!("derive-axis-{name}"), &mut d.derive_axis);
-                if ui.small_button("Derive extruded profile").clicked() {
+                if small_button(ui, "Derive extruded profile").clicked() {
                     derive_axis = Some(Some(d.derive_axis));
                 }
             });
@@ -56,7 +57,7 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str) {
                     }
                 };
                 ui.horizontal(|ui| {
-                    ui.label(summary);
+                    list_row(ui, summary);
                     if crate::browser_files::button(ui, export_why, "Export DXF…", "Save derived profile as ASCII DXF") {
                         export_dxf = true;
                     }
@@ -68,26 +69,26 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str) {
         }
     } else if let Some(d) = state.profile_edits.get_mut(name) {
         let kind = d.profile.kind_label();
-        ui.label(format!("{kind} fixture profile"));
+        list_row(ui, format!("{kind} fixture profile"));
         match &mut d.profile {
             FixtureProfile::Spun { points } => {
                 spun_points_editor(ui, u, &format!("row-spun-{name}"), points);
             }
             FixtureProfile::Extruded { points, axis, depth } => {
                 ui.horizontal(|ui| {
-                    ui.label("Extrude axis");
+                    list_row(ui, "Extrude axis");
                     axis_picker(ui, &format!("row-axis-{name}"), axis);
-                    let l = ui.label("Depth");
+                    let l = list_row(ui, "Depth");
                     num_by(ui, u, depth, l.id);
                 });
                 extruded_points_editor(ui, u, &format!("row-ext-{name}"), points);
             }
         }
         ui.horizontal(|ui| {
-            if ui.small_button("Apply profile").clicked() {
+            if small_button(ui, "Apply profile").clicked() {
                 apply_profile = Some(d.profile.clone());
             }
-            if ui.small_button("Reset").clicked() {
+            if small_button(ui, "Reset").clicked() {
                 reset = true;
             }
             if crate::browser_files::button(ui, export_why, "Export DXF…", "Export fixture profile as ASCII DXF") {

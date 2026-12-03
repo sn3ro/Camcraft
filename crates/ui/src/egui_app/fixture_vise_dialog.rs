@@ -19,6 +19,7 @@ use camcraft_app::vise_fit::VisePreview;
 use crate::state::{CommandKind, ViseDraft};
 
 use super::fields::{num_by, num_plain_by};
+use crate::egui_app::layout::{button, checkbox, checkbox_enabled, list_row};
 
 const LIP_TIP: &str = "A dovetail jaw: a lip standing above the jaw top at each clamping face. 0 for none. A jaw is a dovetail or a grip jaw, not both.";
 const GRIP_DEPTH_TIP: &str = "A grip jaw: how far below the jaw top the step's ledge sits - the stock rests on the ledge and is gripped over this depth only (typically 3 mm). 0 for no step; set the dovetail lip to 0 to use it.";
@@ -56,31 +57,31 @@ fn fit_lines(ui: &mut Ui, u: Unit, d: &ViseDraft) -> Option<ViseAct> {
     let mut act = None;
     match &d.fit {
         Some(VisePreview::NoStock) => {
-            ui.label(
+            list_row(ui, 
                 "This setup has no stock yet. A vise grips the stock - the block the part is cut from -                  not the imported model. Set the stock on the Stock page to fit the vise to it,                  or place the vise by position below.",
             );
-            if ui.button("Open the Stock page").clicked() {
+            if button(ui, "Open the Stock page").clicked() {
                 act = Some(ViseAct::OpenStock);
             }
         }
         Some(VisePreview::Fits { opening, at, centred }) if d.fit_stock => {
-            ui.label(RichText::new("The vise grips the stock (set on the Stock page), not the imported model.").small());
+            list_row(ui, RichText::new("The vise grips the stock (set on the Stock page), not the imported model.").small());
             let l = |v: f64| format!("{} {}", len(v, u, 3), u.suffix());
             let (x, y, z) = (l(at.x), l(at.y), l(at.z));
             let seat = d.params.seat_height();
             if *centred && seat > 0.0 {
-                ui.label(format!(
+                list_row(ui, format!(
                     "Centred on the stock at X {x}, Y {y}; the jaws close on its {} Y width; the stock sits on the grip steps (Z {z}), {} above the vise floor.",
                     l(*opening),
                     l(seat)
                 ));
             } else if *centred {
-                ui.label(format!(
+                list_row(ui, format!(
                     "Centred on the stock at X {x}, Y {y}; the jaws close on its {} Y width; the stock sits on the jaw floor (Z {z}).",
                     l(*opening)
                 ));
             } else {
-                ui.label(format!(
+                list_row(ui, format!(
                     "Opens to {} on the stock's Y width; the fixed jaw sits against the stock's +Y side (Y {y}), centred in X ({x}); the stock sits on the jaw floor (Z {z}).",
                     l(*opening)
                 ));
@@ -90,7 +91,7 @@ fn fit_lines(ui: &mut Ui, u: Unit, d: &ViseDraft) -> Option<ViseAct> {
             ui.colored_label(ui.visuals().error_fg_color, format!("This vise cannot be fitted to the stock: {why}"));
         }
         _ => {
-            ui.label(RichText::new("The vise grips the stock (set on the Stock page), not the imported model.").small());
+            list_row(ui, RichText::new("The vise grips the stock (set on the Stock page), not the imported model.").small());
         }
     }
     act
@@ -99,11 +100,11 @@ fn fit_lines(ui: &mut Ui, u: Unit, d: &ViseDraft) -> Option<ViseAct> {
 pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) -> Option<ViseAct> {
     let mut act = None;
     ui.heading("Add built-in vise");
-    ui.label(RichText::new("A generic vise built from these figures; edit them to match yours.").small());
+    list_row(ui, RichText::new("A generic vise built from these figures; edit them to match yours.").small());
     ui.add_space(4.0);
     let mut picked = None;
     for (title, self_centering) in [("Size (jaw width)", false), ("5-axis self-centering", true)] {
-        ui.label(title);
+        list_row(ui, title);
         ui.horizontal_wrapped(|ui| {
             for (k, row) in vise::presets().enumerate() {
                 if matches!(row.style, ViseStyle::SelfCentering(_)) == self_centering
@@ -143,7 +144,7 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) -> Option<ViseAct> {
             }
         }
         for (label, tip, v) in rows {
-            let l = ui.label(label);
+            let l = list_row(ui, label);
             let id = l.id;
             if let Some(tip) = tip {
                 l.on_hover_text(tip);
@@ -156,26 +157,26 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) -> Option<ViseAct> {
     let fit = if centred { "Fit to the stock (centred, jaws closed on it)" } else { "Fit to the stock (jaws open to it)" };
     if matches!(d.fit, Some(VisePreview::NoStock)) {
         let mut off = false;
-        ui.add_enabled(false, egui::Checkbox::new(&mut off, fit))
+        checkbox_enabled(ui, false, &mut off, fit)
             .on_disabled_hover_text("Fit to the stock needs a stock: this setup has none yet.");
     } else {
-        ui.checkbox(&mut d.fit_stock, fit);
+        checkbox(ui, &mut d.fit_stock, fit);
     }
     if let Some(a) = fit_lines(ui, u, d) {
         act = Some(a);
     }
     if !fitting(d) {
         egui::Grid::new("builtin-vise-place").num_columns(2).show(ui, |ui| {
-            let l = ui.label("Jaw opening");
+            let l = list_row(ui, "Jaw opening");
             num_by(ui, u, &mut d.params.opening, l.id);
             ui.end_row();
             let axes = if centred { ["Centre X", "Centre Y", "Floor Z"] } else { ["Fixed jaw X", "Fixed jaw Y", "Floor Z"] };
             for (k, axis) in axes.iter().enumerate() {
-                let l = ui.label(*axis);
+                let l = list_row(ui, *axis);
                 num_by(ui, u, &mut d.pos[k], l.id);
                 ui.end_row();
             }
-            let l = ui.label("Turn about Z (yaw)");
+            let l = list_row(ui, "Turn about Z (yaw)");
             num_plain_by(ui, &mut d.yaw_deg, l.id);
             ui.end_row();
         });
@@ -185,10 +186,10 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) -> Option<ViseAct> {
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button("Place").clicked() {
+        if button(ui, "Place").clicked() {
             act = Some(ViseAct::Place(Box::new(place_command(d))));
         }
-        if ui.button("Cancel").clicked() {
+        if button(ui, "Cancel").clicked() {
             act = Some(ViseAct::Close);
         }
     });

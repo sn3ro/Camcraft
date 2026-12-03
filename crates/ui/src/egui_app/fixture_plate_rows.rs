@@ -14,6 +14,7 @@ use camcraft_app::{fixture, model, units};
 use crate::state::{CommandKind, State};
 
 use super::fields::{named, num_plain_by};
+use crate::egui_app::layout::{button, list_row, radio_value, small_button, text_field};
 
 /// The plate lines of fixture `name`'s row.
 pub(super) fn plate_rows(ui: &mut Ui, state: &mut State, name: &str) {
@@ -35,22 +36,21 @@ pub(super) fn plate_rows(ui: &mut Ui, state: &mut State, name: &str) {
         if !g.missing.is_empty() {
             line.push_str(&format!(", {} gaps", g.missing.len()));
         }
-        ui.label(line);
+        list_row(ui, line);
         if let Some(d) = &p.dowels {
-            ui.label(format!("Dowels: {}, pitch {}", d.extent(), units::len(d.pitch_x, u, 3)));
+            list_row(ui, format!("Dowels: {}, pitch {}", d.extent(), units::len(d.pitch_x, u, 3)));
         }
         let on = mount::riders(&state.world, name);
         if !on.is_empty() {
-            ui.label(format!("Carries: {}", on.join(", ")));
+            list_row(ui, format!("Carries: {}", on.join(", ")));
         }
         super::fixture_modvise_rows::pair_rows(ui, state, name, p);
-        if p.params.is_none() && ui.small_button("Not a plate").on_hover_text("Forget the detected grid").clicked() {
+        if p.params.is_none() && small_button(ui, "Not a plate").on_hover_text("Forget the detected grid").clicked() {
             state.pending.push_back(CommandKind::DetectPlateGrid { name: name.to_owned(), clear: true });
         }
     } else if def.vise.is_none()
         && def.mod_jaw.is_none()
-        && ui
-            .small_button("Detect plate grid")
+        && small_button(ui, "Detect plate grid")
             .on_hover_text("Use this fixture as a grid plate: its holes (on its own Z) must form a regular grid")
             .clicked()
     {
@@ -58,7 +58,7 @@ pub(super) fn plate_rows(ui: &mut Ui, state: &mut State, name: &str) {
     }
     super::fixture_modvise_rows::block_line(ui, state, name);
     if let Some(m) = &def.plate.mount {
-        ui.label(format!("On plate {} at {}", m.plate, m.at.label()));
+        list_row(ui, format!("On plate {} at {}", m.plate, m.at.label()));
     }
     place_picker(ui, state, name);
 }
@@ -86,23 +86,23 @@ fn place_picker(ui: &mut Ui, state: &mut State, name: &str) {
         });
         named(pick.response, "Plate to place on");
         ui.horizontal(|ui| {
-            ui.radio_value(&mut draft.dowels, false, "Hole");
+            radio_value(ui, &mut draft.dowels, false, "Hole");
             if def.dowels.is_some() {
-                ui.radio_value(&mut draft.dowels, true, "Dowel pair");
+                radio_value(ui, &mut draft.dowels, true, "Dowel pair");
             }
         });
         if draft.dowels {
             ui.horizontal(|ui| {
-                let l = ui.label("Dowels");
-                ui.add(egui::TextEdit::singleline(&mut draft.dowel_a).desired_width(40.0)).labelled_by(l.id);
-                ui.add(egui::TextEdit::singleline(&mut draft.dowel_b).desired_width(40.0)).labelled_by(l.id);
+                let l = list_row(ui, "Dowels");
+                text_field(ui, egui::TextEdit::singleline(&mut draft.dowel_a).desired_width(40.0)).labelled_by(l.id);
+                text_field(ui, egui::TextEdit::singleline(&mut draft.dowel_b).desired_width(40.0)).labelled_by(l.id);
             });
         } else {
             let g = &def.holes;
             draft.row = draft.row.min(g.rows.saturating_sub(1));
             draft.col = draft.col.min(g.cols.saturating_sub(1));
             ui.horizontal(|ui| {
-                let l = ui.label("Row");
+                let l = list_row(ui, "Row");
                 egui::ComboBox::from_id_salt(("plate-row", name)).selected_text(plate::row_letters(draft.row)).show_ui(ui, |ui| {
                     for r in 0..g.rows {
                         ui.selectable_value(&mut draft.row, r, plate::row_letters(r));
@@ -110,7 +110,7 @@ fn place_picker(ui: &mut Ui, state: &mut State, name: &str) {
                 })
                 .response
                 .labelled_by(l.id);
-                let l = ui.label("Column");
+                let l = list_row(ui, "Column");
                 egui::ComboBox::from_id_salt(("plate-col", name)).selected_text((draft.col + 1).to_string()).show_ui(ui, |ui| {
                     for c in 0..g.cols {
                         ui.selectable_value(&mut draft.col, c, (c + 1).to_string());
@@ -121,10 +121,10 @@ fn place_picker(ui: &mut Ui, state: &mut State, name: &str) {
             });
         }
         ui.horizontal(|ui| {
-            let l = ui.label("Turn (deg)");
+            let l = list_row(ui, "Turn (deg)");
             num_plain_by(ui, &mut draft.yaw_deg, l.id);
         });
-        go = ui.button("Place on grid").clicked();
+        go = button(ui, "Place on grid").clicked();
     });
     if go {
         state.pending.push_back(CommandKind::PlaceOnPlate {

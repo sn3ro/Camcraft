@@ -8,6 +8,7 @@ use egui::Ui;
 use camcraft_app::{fixture, model};
 
 use crate::state::{CommandKind, State};
+use crate::egui_app::layout::{list_row, small_button};
 
 /// Draw accessory `name`'s figures, if it is a built-in accessory.
 pub(super) fn sizes(ui: &mut Ui, state: &mut State, name: &str) {
@@ -18,12 +19,12 @@ pub(super) fn sizes(ui: &mut Ui, state: &mut State, name: &str) {
         return;
     };
     let u = state.units();
-    ui.label(format!("Built-in {}", live.label().to_lowercase()));
+    list_row(ui, format!("Built-in {}", live.label().to_lowercase()));
     let id = format!("accessory-sizes-{name}");
     super::fixture_accessory_dialog::dims_grid(ui, u, &id, state.accessory_size_draft(name, &live), None);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        if ui.small_button("Apply sizes").clicked() {
+        if small_button(ui, "Apply sizes").clicked() {
             let params = state.accessory_size_draft(name, &live).clone();
             state.pending.push_back(CommandKind::SetAccessory { name: name.to_owned(), params });
         }
