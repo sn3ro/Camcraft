@@ -28,8 +28,17 @@
 
 pub(crate) mod api;
 mod call;
+// #1862: `cam.importDxf` and the profile view.
+pub(crate) mod dxf;
+// #2679, #2891: `cam.insertText`.
+pub(crate) mod text;
 pub use api::refusal_text;
 mod report;
+// The shapes of the generated `cam.d.ts` header.
+mod dts;
+use dts::DTS_TYPES;
+// #3608: the overwrite guard of `cam.save` and `save_project`.
+mod save_guard;
 #[cfg(test)]
 mod step_source_tests;
 
@@ -71,6 +80,14 @@ pub(crate) struct Env {
     /// The document file a `cam.load` opened, or a `cam.save` wrote to
     /// - what a bare `cam.save()` means the way the app's Ctrl+S does.
     pub doc_path: Option<PathBuf>,
+    /// `doc_path` is open read-only (`open_project` with `read_only`,
+    /// or a window started with `--read-only` on the live seam, #3609): a
+    /// save to it is refused, and a save to another file ends it.
+    pub doc_read_only: bool,
+    /// The disk stamp of `doc_path` when `cam.load` read it or `cam.save`
+    /// wrote it (#3608): a save over that file is refused when another
+    /// program changed it since, unless the call says `overwrite`.
+    pub doc_stamp: Option<crate::project::DiskStamp>,
     pub posted: Option<PathBuf>,
     /// The last verb result, parked for the shapes the host cannot
     /// pull (`cam.result()`, and the non-string read of a parked
@@ -78,6 +95,13 @@ pub(crate) struct Env {
     pub last_value: Value,
     /// Optional UI selection snapshot passed into live MCP calls (#1942).
     pub selection: Option<crate::mcp::SelectionContext>,
+    /// The user posts folder that the MCP post tools use instead of the
+    /// process's (#2074): set only by a test, `None` reads the process's.
+    pub user_posts: Option<PathBuf>,
+    /// `save_post_script` may write a post file (#4688): the live app sets
+    /// it (it asks the user first), a headless MCP server only when its
+    /// person starts it with `--allow-post-save`. Off by default.
+    pub post_save: bool,
 }
 
 /// The `cam` methods, as data: name, arity, TypeScript line, and the
@@ -86,10 +110,13 @@ pub(crate) struct Env {
 /// header does not name, nor a header line the runtime does not back.
 pub(crate) const VERBS: &[Verb] = &[
     Verb::new("load", 1, api::v_load, "load(path: string): DocumentInfo"),
-    Verb::new("save", -1, api::v_save, "save(path?: string): { path: string }"),
-    Verb::new("import", -1, api::v_import, "import(path: string, name?: string | null, facetBudget?: number): { model: string; facets: number; facet_budget?: number; notes?: string[] }"),
-    Verb::new("exportTools", 1, api::v_export_tools, "exportTools(path: string): { path: string; tools: number }"),
-    Verb::new("importTools", -1, api::v_import_tools, "importTools(path: string, mode?: \"add\" | \"update\" | \"replace\", holders?: boolean): { path: string; mode: string; added: string[]; renamed: { from: string; to: string }[]; skipped: string[]; updated: string[]; replaced: string[]; removed: string[]; holders: number; holders_left_out: number; summary: string }"),
+    Verb::new("save", -1, api::v_save, "save(path?: string | null, options?: { overwrite?: boolean }): { path: string }"),
+    Verb::new("import", -1, api::v_import, "import(path: string, name?: string | null, facetBudget?: number | null, units?: \"mm\" | \"in\"): { model: string; facets: number; facet_budget?: number; notes?: string[] }"),
+    Verb::new("importDxf", -1, dxf::v_import_dxf, "importDxf(path: string, options?: { setup?: string; units?: \"mm\" | \"in\"; join_tol?: number; name?: string }): DxfProfile"),
+    Verb::new("importSvg", -1, dxf::v_import_svg, "importSvg(path: string, options?: { setup?: string; units?: \"mm\" | \"in\"; join_tol?: number; name?: string }): DxfProfile"),
+    Verb::new("insertText", -1, text::v_insert_text, "insertText(text: string, options: { height: number; position?: [number, number]; angle?: number; letter_spacing?: number; setup?: string; name?: string }): TextProfile"),
+    Verb::new("exportTools", -1, api::v_export_tools, "exportTools(path: string, format?: \"auto\" | \"camtools\" | \"pathpilot\" | \"hurco\", units?: \"mm\" | \"inch\"): { path: string; tools: number; format: string }"),
+    Verb::new("importTools", -1, api::v_import_tools, "importTools(path: string, mode?: \"add\" | \"update\" | \"replace\", holders?: boolean, format?: \"auto\" | \"camtools\" | \"pathpilot\" | \"hurco\", units?: \"mm\" | \"inch\"): { path: string; format: string; mode: string; added: string[]; renamed: { from: string; to: string }[]; skipped: string[]; updated: string[]; replaced: string[]; removed: string[]; holders: number; holders_left_out: number; summary: string }"),
     Verb::new("operations", 0, api::v_operations, "operations(): OperationInfo[]"),
     Verb::new("generate", -1, api::v_generate, "generate(...names: string[]): OperationInfo[]"),
     Verb::new("verify", -1, api::v_verify, "verify(...names: string[]): VerifyReport"),
@@ -122,9 +149,13 @@ impl Env {
             logs: Vec::new(),
             errors: Vec::new(),
             doc_path: None,
+            doc_read_only: false,
+            doc_stamp: None,
             posted: None,
             last_value: Value::Null,
             selection: None,
+            user_posts: None,
+            post_save: false,
         }
     }
 }
@@ -300,115 +331,6 @@ pub fn bindings() -> String {
     s.push_str("}\n\ndeclare const cam: CamApi;\n");
     s
 }
-
-/// The shared preamble of every generated header: the shapes the
-/// verbs return, specced from this repo's own views (the setup sheet,
-/// the tool list, the post gate).
-const DTS_TYPES: &str = r#"// CamCraft job-script API - the `cam` global of a batch run.
-//
-// GENERATED SHAPE: the verb lines below are the VERBS table in
-// crates/app/src/script/mod.rs, and the law test in
-// crates/app/tests/scripting.rs fails if the two drift. The types
-// they name are this repo's own views: the operation table, the tool
-// list, the post gate. Provenance: clean-room, specced from ROADMAP
-// M5.3 F ("Typescript bindings for batch ops").
-//
-// There is no `fs`, no `fetch`, no `console` in a job - every side
-// effect is a cam verb, so every world write rides the command
-// history and nothing happens the batch report cannot show.
-
-type OpStatus = "ok" | "stale" | "never";
-
-interface OperationInfo {
-  name: string;
-  kind: string;
-  /** null for the implicit first setup (the document's own law). */
-  setup: string | null;
-  status: OpStatus;
-  /** Generation warnings carried by the cached path, if any. */
-  warnings?: string[];
-}
-
-interface DocumentInfo {
-  path: string;
-  operations: OperationInfo[];
-}
-
-interface VerifyReport {
-  /** The post's whole verdict: every op in scope fresh, the gate passed,
-   *  and no op in scope holding the post with its own warnings. */
-  ok: boolean;
-  operations: OperationInfo[];
-  /** The program-level gate; skipped (with reason) while anything is stale. */
-  gate: { ok: boolean; problems: string[]; skipped?: string };
-  /** Ops in scope whose own cached warnings refuse the post (#722). */
-  held_by: string[];
-}
-
-interface PostOptions {
-  /** The .nc (or .cnc) file to write. Required. */
-  to: string;
-  /** A built-in post name - "Fanuc", "Haas", "Siemens 840D",
-   *  "Heidenhain", "Mazak", "Tormach PathPilot", "grblHAL", "TinyG" - or the
-   *  path of a .cps file.
-   *  Omitted means the document's own post. */
-  cps?: string;
-  /** Also return the program text in the result. */
-  program?: boolean;
-  /** Per-post declared option overrides for this run. */
-  options?: Record<string, boolean | number | string>;
-}
-
-interface PostResult {
-  path: string;
-  ops: number;
-  lines: number;
-  warning?: string;
-  program?: string;
-  /** Setups on different machines or posts, or per-op output: every file written. */
-  files?: string[];
-  mounts?: PostedMountInfo[];
-  /** One file per operation (`per_op` enabled): per-operation summaries when multiple files are written. */
-  operations?: PostedOpInfo[];
-}
-
-interface PostedMountInfo {
-  path: string;
-  setups: string[];
-  machine: string;
-  post: string;
-  ops: number;
-  lines: number;
-  program?: string;
-}
-
-interface PostedOpInfo {
-  path: string;
-  operation: string;
-  lines: number;
-  program?: string;
-}
-
-interface ToolRow {
-  tool: string;
-  ops: string[];
-  cut_mm: number;
-  rapid_mm: number;
-  minutes: number;
-  changes: number;
-}
-
-interface JobReport {
-  document: string | null;
-  posted: string | null;
-  operations: OperationInfo[];
-  tools: ToolRow[];
-  minutes: number;
-  cut_mm: number;
-  rapid_mm: number;
-}
-
-"#;
 
 /// f64 -> a JSON number, NaN-safe: non-finite answers are `null`,
 /// never the invalid JSON a raw NaN would be (js.rs's `lit` law).

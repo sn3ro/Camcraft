@@ -19,6 +19,17 @@ pub mod mod_vise;
 pub mod mod_vise_edit;
 pub mod import_fixture;
 pub mod import_model;
+// #1862: a DXF profile placed on a setup's stock, and its move on the stock face.
+pub mod import_dxf;
+pub mod import_svg;
+pub mod move_sketch;
+// #4581: move chains of a profile to a layer, split a profile into parts.
+pub mod sketch_edit;
+// #2679: typed text placed as a profile of engraving strokes.
+pub mod insert_text;
+pub mod sketch_recipe;
+// #3072: typed text in an outline font placed as a profile of closed shapes.
+pub mod insert_outline_text;
 // #339 slice 6: a fixture library entry placed into a setup.
 pub mod insert_fixture;
 // #744: DXF/profile fixtures and STEP profile derivation.
@@ -26,6 +37,7 @@ pub mod profile_fixture;
 pub mod load_machine;
 // #561: locate the part in a fixture (or the fixture on the part) by mates.
 pub mod locate;
+pub mod align_model;
 pub mod move_model;
 pub mod operation;
 pub mod post;
@@ -35,6 +47,7 @@ pub mod post_script_options;
 pub mod program_info;
 // #155: Pause / Home entries of the operation list.
 pub mod program_entry;
+pub mod pattern_folder;
 // M13.11: mesh repair (weld + fill holes) as one undo unit over UpdateModel.
 pub mod repair_model;
 // Issue #143: ribbon pins are saved with the project, so they are a command.
@@ -55,6 +68,11 @@ pub mod setup_post_options;
 // #821: a setup's stated nose-to-rotary figure (a raised rotary).
 pub mod setup_nose;
 pub mod setup_workholding;
+pub mod sheet_job;
+// #3406: part-in-spindle mode and table tool stations.
+pub mod part_in_spindle;
+// #3196: face a block to height from numbers, one undo step.
+pub mod face_to_size;
 // #316: a setup placed relative to another (flip / turn presets).
 pub mod setup_relative;
 // #320: a setup's stock source.
@@ -72,6 +90,13 @@ pub mod wcs_circle;
 pub mod tool;
 // #368: a tool's modelled body.
 pub mod tool_body;
+pub mod tool_assembly;
+// #4339: standalone tools converted to component stacks in one step.
+pub mod tool_convert;
+// #3645: the undoable pull of a user library component.
+pub mod component_sync;
+// #4389: holder files - export, and the import as one undo step.
+pub mod holder_file;
 // #93 slice 2: a milling tool's drawn cutter outline.
 pub mod tool_cutter;
 // #300: a tool library file imported as one undo unit.
@@ -79,6 +104,12 @@ pub mod tool_import;
 // #221: a tool's controller number.
 pub mod tool_number;
 pub mod update_model;
+// #3915: picks follow their faces by SolidCraft name at a re-import.
+pub mod update_model_follow;
+// #2463: link a model to its source file, or unlink it.
+pub mod model_link;
+// #1339: a person vouches for a mesh of unknown fidelity.
+pub mod vouch_fidelity;
 // #547: a sinker electrode generated from a cavity's picked faces.
 pub mod electrode;
 
@@ -97,17 +128,25 @@ pub use fixture_plate::{InsertPlate, PlaceOnPlate, PlatePlacement, SetPlate, Set
 pub use mod_vise::PlaceModVisePair;
 pub use mod_vise_edit::{RefitModVise, SetModJaw};
 pub use import_fixture::ImportFixture;
+pub use import_dxf::{DxfOptions, ImportDxf};
+pub use import_svg::ImportSvg;
 pub use import_model::ImportModel;
+pub use insert_text::{InsertText, TextOptions};
+pub use insert_outline_text::{InsertOutlineText, OutlineTextOptions};
+pub use move_sketch::MoveSketch;
+pub use sketch_edit::{MoveChainsToLayer, SplitSketch};
+pub use sketch_recipe::{AddQuickOp, CreateSketchRecipe, EditSketchRecipe, RecipePlacement};
 pub use insert_fixture::InsertFixture;
 pub use profile_fixture::{DeriveFixtureProfile, InsertProfileFixture, SetFixtureProfile};
 pub use load_machine::LoadMachine;
 pub use locate::{Locate, LocateFixture, LocatePart};
+pub use align_model::AlignModelToZPlane;
 pub use move_model::MoveModel;
 pub use operation::{
-    ChangeOperationKind, ClearToolpath, CreateOperation, DeleteOperation, EditOperationLinks,
-    EditOperationParams,
-    GenerateOperation, MarkOperationReviewed, PasteOperation, RegenerateAll, RenameOperation,
-    ReorderOperation, SetOperationGeometry, StagedGeneration,
+    ApplyCutRecipe, ChangeOperationKind, ClearToolpath, CreateOperation, DeleteOperation, EditOperationLinks,
+    EditOperationParams, GenerateOperation, MarkOperationReviewed, PasteOperation, RegenerateAll,
+    RenameOperation, ReorderOperation, SetOperationDoNotTouch, SetOperationGeometry,
+    StagedGeneration,
 };
 pub use post::SelectPost;
 pub use post_options::SetPostOptions;
@@ -116,7 +155,13 @@ pub use post_script_options::{
 };
 pub use program_info::SetProgramInfo;
 pub use program_entry::{AddProgramEntry, EditProgramEntry};
+pub use pattern_folder::{
+    CreatePatternFolder, DeletePatternFolder, EditPatternFolder, PatternEdit, SetPatternInstanceEnabled,
+    SetPatternMembers,
+};
+pub use model_link::SetModelSource;
 pub use repair_model::RepairModel;
+pub use vouch_fidelity::VouchModelFidelity;
 pub use ribbon_pins::SetRibbonPins;
 pub use select_entity::SelectEntity;
 pub use set_stock::SetStock;
@@ -129,6 +174,9 @@ pub use setup_mount::{SetSetupMachine, SetSetupPost};
 pub use setup_post_options::SetSetupPostOptions;
 pub use setup_nose::SetSetupNoseToAxis;
 pub use setup_workholding::SetSetupWorkholdingRpm;
+pub use sheet_job::SetSheetJob;
+pub use part_in_spindle::{SetPartInSpindle, SetTableStation};
+pub use face_to_size::{FaceToSize, FaceToSizeSpec};
 pub use setup_relative::SetSetupRelative;
 pub use setup_stock::SetSetupStockSource;
 pub use set_units::SetUnits;
@@ -137,8 +185,12 @@ pub use color_vision::{color_vision_of, color_vision_set};
 pub use set_wcs::{BoxPoint, OriginAt, SetWcsOrigin, place_setup_origin};
 pub use wcs_circle::SetWcsAtCircleCentre;
 pub use set_wcs_flip::SetWcsFlip;
-pub use tool::{AddTool, ChangeTool, DeleteTool, HolderPick};
+pub use tool::{AddTool, ChangeTool, DeleteTool, DuplicateTool, HolderPick, RenameTool};
 pub use tool_body::{LatheBodySpec, SetToolBody, ToolBodySpec};
+pub use tool_assembly::{DeleteDocumentComponent, EditDocumentComponent, SetToolAssembly, UpsertDocumentComponent};
+pub use component_sync::SyncDocumentComponent;
+pub use holder_file::{ImportHolders, export_holders};
+pub use tool_convert::ConvertToComponents;
 pub use tool_cutter::{ReshapeTool, SetToolCutter};
 pub use tool_import::{ImportMode, ImportReport, ImportTools};
 pub use electrode::ElectrodeFromFaces;
@@ -161,6 +213,19 @@ pub enum CommandError {
     Import(#[from] crate::geometry::ImportError),
     #[error("'{0}' import is not supported yet; import a STEP, STL, or OBJ file instead")]
     UnsupportedType(String),
+    /// #1862: the DXF file states no units and the caller stated none.
+    /// The extents are in drawing units, so a caller can show them in
+    /// each candidate unit before it asks. Clear it with a stated unit.
+    #[error(
+        "the DXF file states no units ($INSUNITS is absent or 0) - state \"mm\" or \"in\"; the drawing is {width} x {height} drawing units"
+    )]
+    DxfUnitsMissing { width: f64, height: f64 },
+    /// #1862: every other refusal of a DXF import, in the reader's words.
+    #[error("DXF import: {0}")]
+    Dxf(String),
+    /// #1880: a refusal of an SVG import, in the reader's words.
+    #[error("SVG import: {0}")]
+    Svg(String),
     #[error("could not generate the toolpath: {0}")]
     Machining(String),
     /// A [`Machining`](CommandError::Machining) refusal about one spot

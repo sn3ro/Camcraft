@@ -58,6 +58,7 @@
 
 
 
+mod arc_true;
 mod backend;
 mod backend_build;
 mod backend_edit;
@@ -77,6 +78,7 @@ mod carry_side;
 mod columns;
 mod cut;
 mod dexel;
+mod laid_cylinder;
 mod dexel_ball;
 mod dexel_arc;
 // #541: the sinker electrode's box atom.
@@ -86,30 +88,43 @@ mod dexel_bull;
 mod dexel_outline;
 mod deviate;
 mod edge_break;
+mod corner_relief;
 mod wall_anchor;
 // #1595: the mark an Engrave or Trace declared.
 mod mark;
 mod display;
 mod dual;
+// #2626: the f32 twin of the GPU cell cut and its brick work list.
+mod cut_twin;
+mod cut_twin_work;
+// #2629 (GPU stock sim S3b): the playback layer of the twin-able ops.
+mod layer_play;
 mod field;
 mod field_arc;
 mod field_batch;
 mod field_box;
+mod field_prism;
 mod field_carry;
 mod field_carry_cut;
 mod field_body;
 mod field_floor;
 mod field_blade;
 mod field_bull;
+mod field_dove;
 mod field_cut;
 mod field_gen;
 mod field_lathe;
 mod field_ray;
 mod field_rotary;
+// #2268: the eye's rotary slice and the lathe plan, which playback reads.
+mod lathe_plan;
+mod rotary_slice;
 mod field_shell;
 mod field_solid;
 mod field_sweep;
 mod field_turn;
+// #1444: the undercut cutter's head and neck solids.
+mod field_undercut;
 mod gouge;
 mod hermite;
 mod kernel;
@@ -145,10 +160,19 @@ pub use dexel::{reach, Dexel};
 pub use dexel_box::{simulate_box, BOX_ARC_REFUSAL};
 pub use dexel_outline::{simulate_outline, OUTLINE_ARC_REFUSAL};
 pub use edge_break::credit_breaks;
-pub use wall_anchor::on_walls;
+pub use corner_relief::credit_corner_reliefs;
+pub use wall_anchor::{models_a_bevel, on_walls};
 pub use mark::{credit_marks, Mark};
 // The floor a mark must leave on the part's underside (#1595).
 pub use crate::verify::MARK_FLOOR;
+pub use cut_twin::{cell_cut, from_ordered_bits, ordered_bits, TileChord, TwinChord, TwinTool, TWIN_ULPS};
+pub use cut_twin_work::{
+    run_twin, run_twin_items_onto, twin_cut, twin_items, twin_refusal, twin_work, TwinItem, TwinWork, WorkItem,
+    TWIN_MAX_CELLS_PER_CHORD,
+};
+pub use layer_play::{
+    cpu_layer_cutter, layer_tool, merge_max, LayerCutter, LayerKey, LayerPlay, LayerSpan, LAYER_KEYS, LAYER_KEY_BUDGET,
+};
 pub use field::SdfField;
 pub use field_body::Lattice;
 pub use field_carry::{box_signed, CarriedField, Clip, ClipRefusal};
@@ -157,9 +181,11 @@ pub use field_batch::CutStats;
 pub use field_blade::{LatheProfile, CROWN_SAG_TOL};
 pub use field_cut::SdfTool;
 pub use field_lathe::{LatheAxis, MERIDIAN_TOL};
+pub use lathe_plan::LathePlan;
+pub use rotary_slice::{rotary_pose_tol, simulate_rotary_slice};
 pub use field_rotary::{rotary_chords, rotary_chords_law, ChordLaw, RotaryChordStats, MAX_SUBCHORDS, ROTARY_COLUMN_REFUSAL};
 pub use gouge::dist_seg_tri;
-pub use kernel::{measure, part_surface, StockError, StockReport};
+pub use kernel::{cells_across, measure, part_surface, StockError, StockReport};
 pub use preview::{preview, Preview, PreviewCamera};
 pub use scan::{envelope_scan, envelope_scan_centers, envelope_scan_turned, envelope_scan_within, EnvelopeReport};
 pub use scan_hidden::{HiddenRest, ScanBudget};

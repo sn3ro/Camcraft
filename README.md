@@ -39,10 +39,10 @@ text, assets or post processors were used.
 - **Import** STL, OBJ and STEP models; repair meshes (weld vertices, fill
   holes).
 - **Set up** stock, work offsets (G54–G59), fixtures and machines (mill,
-  5-axis, lathe, mill-turn, and the Tormach 770MX, 770MX (ML), 770M,
+  5-axis, lathe, mill-turn (a lathe with live tooling), and the Tormach 770MX, 770MX (ML), 770M,
   1100M, 1100MX, 1500MX, PCNC 440, PCNC 770 (earlier and Series 3) and
-  PCNC 1100 (Series I, II and 3) mills, and generic grblHAL and TinyG
-  3-axis routers).
+  PCNC 1100 (Series I, II and 3) mills, and generic grblHAL, TinyG and
+  LinuxCNC 3-axis machines).
 - **2D milling:** face, contour (with G41/G42 compensation), pocket,
   adaptive clearing, slot, trace, engrave, chamfer, circular, bore and
   thread milling.
@@ -60,7 +60,7 @@ text, assets or post processors were used.
 - **Verify and simulate:** a solid-law verifier (gouge, rest, rapid and
   fixture checks), stock simulation with playback, and a deviation view.
 - **Post:** Fanuc, Haas, Mazak, Sinumerik, Heidenhain, Tormach PathPilot,
-  grblHAL, Synthetos TinyG and Fanuc Lathe, written as scriptable `.cps`
+  grblHAL, Synthetos TinyG, LinuxCNC and Fanuc Lathe, written as scriptable `.cps`
   post processors.
 - **Setup sheets:** the Setups page lists each setup's tools in change
   order with cut and rapid lengths and estimated time, and **Export setup
@@ -80,8 +80,10 @@ with `camcraft`. To install the Flatpak bundle, run
 `flatpak install --user ./camcraft-*.flatpak` and launch it with
 `flatpak run io.github.NeoTech.Camcraft` (the Freedesktop runtime downloads
 separately). On macOS, open the DMG and drag `CamCraft.app` to Applications,
-or extract the ZIP. The macOS bundle is ad-hoc signed and not notarized, so
-the first launch may require Control-click → Open. The portable archives
+or extract the ZIP. If macOS 15 or later blocks an ad hoc release, first try
+to open the app. If you trust the download, go to **System Settings →
+Privacy & Security** and choose **Open Anyway**. See [Apple's first-launch
+instructions](https://support.apple.com/en-us/102445). The portable archives
 include the command-line tools and assets. `TESTING.md` in each archive lists
 hand-test checks.
 
@@ -111,21 +113,9 @@ The release workflow builds and checks the Arch package after its Linux job
 and attaches the package to tagged releases. Publishing the recipe to the
 AUR is a separate step after its Arch build is validated.
 
-### FreeBSD package
+FreeBSD is not a supported platform. Releases carry no FreeBSD package.
 
-On FreeBSD amd64, build the desktop app and command-line tools, then package
-them with their assets:
-
-```sh
-cargo build --locked --release -p camcraft-ui -p camcraft-app -p camcraft-post
-scripts/package-freebsd.sh
-```
-
-The release workflow runs this in a FreeBSD VM. Manual workflow runs upload
-the `freebsd-amd64.tar.gz` archive as an artifact; tagged runs attach it to
-the release.
-
-Windows, Linux, macOS, and FreeBSD desktop releases are built on GitHub.
+Windows, Linux, and macOS desktop releases are built on GitHub.
 The core crates also build and test on macOS.
 
 ## Workspace layout
@@ -167,6 +157,8 @@ Actions runs only on a pushed release tag (`release.yml`).
   what was dropped.
 - [Machine onboarding](docs/MACHINE-ONBOARDING.md): source facts, registration,
   software-test seams, and current limitations for machine definitions/posts.
+- [SolidCraft and CamCraft over MCP](docs/user-guide/solidcraft-camcraft-mcp.md):
+  one external agent, a local CAD-to-CAM walkthrough, and cross-app safety limits.
 - `AGENTS.md`: engineering rules (clean-room protocol, the never-crash /
   never-gouge directive, layering, testing).
 - `RELEASE_NOTES.md`, `TESTING.md`: the current release.
@@ -191,7 +183,8 @@ CamCraft is built largely by AI coding agents working under
 [`AGENTS.md`](AGENTS.md), with a human maintainer approving what lands.
 Outside contributors follow the same flow. The full rules live in
 `AGENTS.md` ("Issue Law" and "Commits and Releases"); this is the short
-version.
+version. To find work that fits your AI subscription, read
+[How you can help, by AI budget](#how-you-can-help-by-ai-budget).
 
 ### Tools
 
@@ -218,6 +211,35 @@ version.
   still work.
 - Project agents and skills for Claude Code live in `.claude/agents/` and
   `.claude/skills/` (gate runner, graph updater, PR reviewer).
+
+### How you can help, by AI budget
+
+Pick work that fits your AI subscription. A large issue on a small plan
+uses all the quota, and the PR stops before it is complete.
+
+| Your budget | Pick | Do not pick |
+|---|---|---|
+| No AI subscription | Test on a real machine (air cuts or foam cuts). Report bugs with the posted program. Send the programming manual of your control. Check the docs. | Code issues. |
+| Small plan (about USD 20 each month; a few hours of this project each week) | `effort:low` issues: docs, labels, a test fixture, a string. Work on one small PR at a time. Review one small PR. | `effort:medium` and higher. Two PRs at the same time. |
+| Medium plan | `effort:medium` issues: one crate, a known pattern. | `effort:high` and `effort:max`. |
+| Large plan or team seats | `effort:high` and `effort:max` issues, reviews, research. | - |
+
+**If you run out of quota.** Open the PR as a draft with the work that you
+have. Tick "Allow edits by maintainers". Write the comment `help me finish`.
+The maintainers build, test and complete the PR.
+
+**You do not need a big disk.** The review machines build and test each PR.
+Run only the tests of your change, or no tests.
+
+**Use the fork flow.**
+
+1. Work on a branch in your fork.
+2. Open the PR from that branch into `NeoTech/Camcraft:main`.
+3. Push the review fixes to the same branch.
+4. Merge `main` into the branch. Do not rebase or force-push an open PR.
+
+Do not push to `NeoTech/Camcraft`. Ask questions about ownership on the PR.
+A maintainer gives the answer.
 
 ### Issues
 

@@ -1,12 +1,34 @@
 //! Laws (c), (c3) and (e), shank/holder reach against rest material, the mid-turn sweep and cycle reach - the shop practice of comparing cutter reach against wall height (machine-tool handbooks) on our own conservative rest model (split from `engine.rs` by M13.7; structure only).
 
-use super::laws::{boundary_samples, dist2_seg, law_points};
+use super::laws::{boundary_samples, dist2_seg};
+use super::reach_points::{reach_cut, reach_points, reach_step};
 use super::rest::Rest;
+use super::sample_grid::SampleGrid;
 use super::types::{Mode, VerifyContext, Warning};
 
 use super::upright::is_upright;
-use crate::cl::{MoveKind, Toolpath};
+use crate::cl::{CycleKind, MoveKind, Toolpath};
 use crate::geo2d::{Point2, Region};
+
+/// What one law (c) run cost (#3588): the island slices it asked
+/// for the sample set, and the (band, point, sample) pairs it tested.
+/// Counted always - two integer adds - and read only by the tests.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReachStats {
+    pub(super) slices: usize,
+    pub(super) sample_tests: usize,
+}
+
+/// See [`band_reach_counted`].
+pub(super) fn band_reach(
+    path: &Toolpath,
+    cx: &VerifyContext,
+    rest: &Rest,
+    chord_tol: f64,
+    warns: &mut Vec<Warning>,
+) {
+    band_reach_counted(path, cx, rest, chord_tol, warns);
+}
 
 /// (c) Shank/holder reach against rest material, then (c3) its
 /// mid-turn sweep twin. Mode::Radial stands it down (M5.2 F2) for
@@ -16,13 +38,21 @@ use crate::geo2d::{Point2, Region};
 /// walls, steel the door law already measured as the hole. (c3)'s
 /// sweeps ride the same column and stand with it; the kernel's
 /// chain self-check and door margins are the band law here.
-pub(super) fn band_reach(
+///
+/// #3588: the samples of all planes stay ONE set - the law reads no
+/// sample's plane, so a wall sliced far below a move can still convict
+/// it - but each band disc reads only the samples a [`SampleGrid`]
+/// places near it. The verdict over a disc is a max over its samples
+/// (part outranks stock outranks clean) and every reading is pure in
+/// the sample, so neither the order nor a repeated sample can move it.
+pub(super) fn band_reach_counted(
     path: &Toolpath,
     cx: &VerifyContext,
     rest: &Rest,
     chord_tol: f64,
     warns: &mut Vec<Warning>,
-) {
+) -> ReachStats {
+    let mut stats = ReachStats::default();
     let r = cx.tool.radius;
     // The kerf slack and the band growth on a coarse model (#904).
     let (kerf_tol, grow) = (cx.tightened(cx.gouge_tol), cx.band_growth());
@@ -50,7 +80,11 @@ pub(super) fn band_reach(
     let groups: [&[(f64, f64, f64)]; 2] = [&shank, &holder];
     let bands: Vec<(f64, f64, f64)> = groups.concat();
 
-    if !matches!(cx.mode, Mode::Engrave | Mode::Radial | Mode::Rotary) {
+    // #1444: an undercut path's bands answer to the undercut law.
+    if cx.mode == Mode::Undercut {
+        return stats;
+    }
+    if !matches!(cx.mode, Mode::Engrave | Mode::Carve | Mode::Radial | Mode::Rotary) {
         // Both boundaries matter: the region's loops carry the part
         // islands (holes in the region), the stock's carry its outer
         // walls wherever they stand beyond the region. A model-driven
@@ -69,12 +103,28 @@ pub(super) fn band_reach(
             let mut zs: Vec<u64> = rest.cut().iter().map(|c| c.2.to_bits()).collect();
             zs.sort_unstable();
             zs.dedup();
+            // #3831: geometric slab sections may share their point set,
+            // but their vertices and vertex means depend on the plane.
+            // Neither spaced wall samples nor a band-width threshold
+            // proves coverage of their nudged boundary samples. Keep
+            // every plane's original samples, including narrow annuli
+            // and near-tangent contacts with uncut stock.
             for k in zs {
-                if let Some(s) = rest.islands_at(f, f64::from_bits(k)) {
-                    samples.extend(boundary_samples(&s));
+                stats.slices += 1;
+                if let Some(s) = rest.reach_slice(f, f64::from_bits(k)) {
+                    samples.extend(boundary_samples(s.region()));
                 }
             }
         }
+        // Cells half as wide as the narrowest band's disc (an eighth of
+        // the widest at least): a disc's box reads few samples outside
+        // the disc itself. The width moves the cost only, never a verdict.
+        let radii = bands.iter().filter(|b| b.1 > 0.0 && b.2 > 0.0).map(|b| b.1);
+        let (narrow, wide) = radii.fold((f64::INFINITY, 0.0f64), |(n, w), b| (n.min(b), w.max(b)));
+        let cell = (narrow / 2.0).max(wide / 8.0) + grow + 1e-9;
+        let grid = SampleGrid::new(&samples, cell);
+        drop(samples);
+        let mut near: Vec<&Point2> = Vec::new();
         let deepest_island: Option<Option<Region>> =
             cx.model.map(|f| rest.islands_at(f, z_deepest));
         let part_at = |q: Point2| -> bool {
@@ -85,10 +135,6 @@ pub(super) fn band_reach(
                     .is_some_and(|s| s.contains(q))
         };
         let in_stock = |q: Point2| -> bool { rest.in_stock(q) };
-        // Cut order (M13.7): a band at move i meets the stock the cuts
-        // up to and including move i left - its own flute cuts beneath
-        // it, a later move's clearing is no alibi.
-        let surface = |q: Point2, upto: usize| -> f64 { rest.surface_before(q, upto) };
         // Pose (M5.1 stage A): a leaning band is enclosed, exactly as
         // in [`super::bands_vs_fixtures`], in a vertical column that is
         // never smaller - shifted to the band's mid-height point on the
@@ -113,11 +159,13 @@ pub(super) fn band_reach(
         // only sweep on such a move is the same event and is dropped.
         let mut shanked: Vec<usize> = Vec::new();
         let mut shanked_part: Vec<usize> = Vec::new();
+        // #4696: a straight move is read along its length, not at its end.
+        let step = reach_step(r, &bands, chord_tol);
         for (i, m) in path.moves.iter().enumerate() {
             if m.kind == MoveKind::Rapid {
                 continue;
             }
-            let pts = law_points(m, chord_tol);
+            let pts = reach_points(m, chord_tol, step);
             let lean = m.axis.filter(|a| !is_upright(a));
             // Law (c)'s own last report for THIS move: the de-duplication
             // below never merges with a warning an earlier law pushed.
@@ -136,13 +184,16 @@ pub(super) fn band_reach(
                     if band_len <= 0.0 || band_r <= 0.0 || (lean.is_none() && band_r <= r) {
                         continue;
                     }
-                    let (offx, offy, r_band, h0) = match lean {
-                        None => (0.0, 0.0, band_r, m.to.z + above),
+                    let (offx, offy, r_band, lo, dip) = match lean {
+                        None => (0.0, 0.0, band_r, above, 0.0),
                         Some(a) => {
                             let col = super::tilt_band::lean(&a, above, band_r, band_len);
-                            (col.off.0, col.off.1, col.r, m.to.z + col.lo - col.dip)
+                            (col.off.0, col.off.1, col.r, col.lo, col.dip)
                         }
                     };
+                    // The band's bottom where the tip stands at `z` (#4696:
+                    // each point of a straight move has its own).
+                    let bottom = |z: f64| z + lo - dip;
                     // Z-window skip (M2.5 E): the law convicts only where
                     // `h0 < surface(q)`, and no column's surface stands
                     // above the stock top (`surface` ends in that `min`,
@@ -155,32 +206,39 @@ pub(super) fn band_reach(
                     // in the band's own numbers. A continuous-Z path (a
                     // flow line) multiplies that blind ask by its plane
                     // count; on a level ladder the test rarely fires.
-                    if h0 >= cx.stock_top_z {
-                        continue;
-                    }
+                    // #4696: read at each point, below.
                     // #904: on a model coarser than promised the band
                     // reaches the excess further and the flutes' kerf
                     // excuses that much less - a convex wall may stand
                     // that far outside the facets these samples sit on.
-                    let r2 = (r_band + grow + 1e-9) * (r_band + grow + 1e-9);
+                    let rad = r_band + grow + 1e-9;
+                    let r2 = rad * rad;
                     let kerf2 = (r + kerf_tol) * (r + kerf_tol);
                     let mut hit = None;
                     'worst: {
-                        for p in &pts {
+                        for &(p, z) in &pts {
+                            let (upto, partial) = reach_cut(m, i, p, z);
+                            let h0 = bottom(z);
+                            if h0 >= cx.stock_top_z {
+                                continue; // the Z-window skip
+                            }
                             // The band's disc stands at `pc`; the kerf the
                             // flutes cleared stands at the TIP `p` (#903):
                             // on a leaning move they part, and the disc
                             // under the band is steel's, not the cut's.
                             let pc = Point2::new(p.x + offx, p.y + offy);
                             let tip = Point2::new(p.x, p.y);
-                            for q in &samples {
+                            // `r2` squares away a sign: the box reads |rad|.
+                            grid.near(pc, rad.abs(), &mut near);
+                            for &q in &near {
+                                stats.sample_tests += 1;
                                 if dist2_seg(*q, pc, pc) > r2 || dist2_seg(*q, tip, tip) <= kerf2 {
                                     continue; // outside this band's annulus
                                 }
                                 if !in_stock(*q) {
                                     continue;
                                 }
-                                if h0 < surface(*q, i + 1) {
+                                if h0 < rest.surface_before_partial(*q, upto, partial.as_ref().map(|c| &c[..])) {
                                     hit = Some(part_at(*q));
                                     if hit == Some(true) {
                                         break 'worst; // report the worst offender
@@ -194,10 +252,11 @@ pub(super) fn band_reach(
                     // above sees it - asked only where the section law found
                     // nothing, it can add a conviction, never remove one.
                     if hit.is_none()
-                        && pts.iter().any(|p| {
-                            let pc = Point2::new(p.x + offx, p.y + offy);
-                            let tip = Point2::new(p.x, p.y);
-                            rest.hidden_in_annulus(pc, tip, r + kerf_tol, r_band + grow, h0, i + 1)
+                        && pts.iter().any(|&(p, z)| {
+                            let (upto, partial) = reach_cut(m, i, p, z);
+                            let (pc, h0) = (Point2::new(p.x + offx, p.y + offy), bottom(z));
+                            h0 < cx.stock_top_z
+                                && rest.hidden_in_annulus(pc, p, r + kerf_tol, r_band + grow, h0, (upto, partial.as_ref().map(|c| &c[..])))
                         })
                     {
                         hit = Some(false);
@@ -233,7 +292,7 @@ pub(super) fn band_reach(
         // on far-field samples. Engrave never poses. Paths no posed
         // generator ever touched hold every pose at home and convict
         // nothing, exactly as before this law existed.
-        if cx.mode != Mode::Engrave {
+        if !matches!(cx.mode, Mode::Engrave | Mode::Carve) {
             let columns = super::hidden_span::Columns::new(None);
             let sweeps = super::sweep::mid_turn_sweeps(
                 path,
@@ -242,7 +301,7 @@ pub(super) fn band_reach(
                 (kerf_tol, grow),
                 chord_tol,
                 &shanked_part,
-                &samples,
+                grid.samples(),
                 &in_stock,
                 &|q: Point2| rest.surface_steps(q),
                 &part_at,
@@ -255,22 +314,51 @@ pub(super) fn band_reach(
             );
         }
     }
+    stats
 }
 
-/// (e) Cycle reach: a hole deeper than the tool assembly reaches is
-/// a shank collision, reported at the hole's first move. The law
-/// reads the cycle list on purpose - a vertical plunge at a matched
-/// drill sweeps exactly its own disc, so every rim sample sits inside
-/// the flute radius and law (c) has nothing to sample in the annulus;
-/// the plate top around the hole is part, so `part` is true. An
-/// oversized hole deeper than full reach is visible to (c) as well;
-/// the same-move report is not repeated.
-/// No mode gate: only drilling paths ever carry cycles, so this is a
-/// no-op everywhere else.
+/// (e) Cycle reach: measure from the hole's material entry to the
+/// commanded tip depth. The cutter radius is the only bore clearance
+/// the cycle can establish. A wider band must stay at or above the
+/// mouth, even when law (c) has no boundary samples in its annulus.
+/// Keep the full assembly limit when all bands fit. Report the part
+/// collision at the cycle's first move, without repeating the same hit.
+///
+/// The band limit applies only to a cycle whose cutter makes its own
+/// bore (`cuts_its_own_bore`). A tap, bore or ream runs in a hole that
+/// an earlier operation opened. The record does not carry that hole's
+/// diameter, and the app judges such a shank against the real hole
+/// (#84). Those cycles keep the full assembly limit here.
 pub(super) fn cycle_reach(path: &Toolpath, cx: &VerifyContext, warns: &mut Vec<Warning>) {
-    let reach = cx.tool.flute_len + cx.tool.shank_len + cx.tool.holder_len;
+    if path.cycles.is_empty() {
+        return;
+    }
+    let cutter = super::Cutter::judged(cx.tool, cx.cutter);
+    let full = cutter.flute_len + cutter.shank_len + cutter.holder_len;
+    let mut reach = full;
+    let dimensions_valid = cutter.radius > 0.0
+        && full.is_finite()
+        && [
+            cutter.radius,
+            cutter.flute_len,
+            cutter.shank_len,
+            cutter.holder_len,
+            cutter.shank_radius,
+            cutter.holder_radius,
+        ]
+        .into_iter()
+        .all(|dimension| dimension.is_finite() && dimension >= 0.0);
+    if dimensions_valid {
+        for (above, radius, length) in cutter.shank_bands().into_iter().chain(cutter.holder_bands()) {
+            if length > 0.0 && radius > cutter.radius {
+                reach = reach.min(above);
+            }
+        }
+    }
     for c in &path.cycles {
-        if c.entry_z - c.bottom_z > reach {
+        let depth = c.entry_z - c.bottom_z;
+        let limit = if cuts_its_own_bore(c.kind) { reach } else { full };
+        if !dimensions_valid || !depth.is_finite() || depth > limit {
             let hit = Warning::ShankHit {
                 at: c.first_move,
                 part: true,
@@ -279,5 +367,21 @@ pub(super) fn cycle_reach(path: &Toolpath, cx: &VerifyContext, warns: &mut Vec<W
                 warns.push(hit);
             }
         }
+    }
+}
+
+/// True when the cycle's own cutter makes the bore that the tool body
+/// follows down, so the cutter radius is the bore's only known
+/// clearance. A tap, bore or ream follows a bore that an earlier
+/// operation made. No wildcard arm: a new kind must choose its law.
+fn cuts_its_own_bore(kind: CycleKind) -> bool {
+    match kind {
+        CycleKind::Spot | CycleKind::Drill | CycleKind::Peck | CycleKind::Deep => true,
+        CycleKind::Tap
+        | CycleKind::FloatingTap
+        | CycleKind::Bore
+        | CycleKind::BackBore
+        | CycleKind::Ream
+        | CycleKind::FineBore => false,
     }
 }

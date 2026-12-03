@@ -63,6 +63,10 @@ pub struct ThreadCycleDto {
     /// #419: absent (and written only when set) is no chip-break dips.
     #[serde(default, skip_serializing_if = "is_false")]
     pub chip_break_dips: bool,
+    /// #2878: absent (and written only when set) is not proven clear for
+    /// a Fanuc G76 rapid infeed - older caches refuse G76 until regenerated.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub start_in_air: bool,
     pub first: u64,
     pub last: u64,
     /// The hand the passes cut (#629); absent reads right.
@@ -91,6 +95,7 @@ impl ThreadCycleDto {
             alternating: t.alternating,
             repeat_each_depth: t.repeat_each_depth,
             chip_break_dips: t.chip_break_dips,
+            start_in_air: t.start_in_air,
             first: t.first as u64,
             last: t.last as u64,
             hand: t.hand.into(),
@@ -117,6 +122,7 @@ impl ThreadCycleDto {
             alternating: self.alternating,
             repeat_each_depth: self.repeat_each_depth,
             chip_break_dips: self.chip_break_dips,
+            start_in_air: self.start_in_air,
             first: usize::try_from(self.first).unwrap_or(usize::MAX),
             last: usize::try_from(self.last).unwrap_or(usize::MAX),
             hand: self.hand.into(),
@@ -129,7 +135,7 @@ impl ThreadCycleDto {
 /// into the Thread params. Every key is additive and written only when
 /// it differs from the #894 ride, so an older file reads the ride it
 /// was saved with and a default save stays byte-identical.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct ThreadPassesDto {
     /// `equal` (absent) or `constant_area`.
     #[serde(default, skip_serializing_if = "PassScheduleDto::is_equal")]
@@ -149,6 +155,26 @@ pub struct ThreadPassesDto {
     /// The mill is left-hand cut (absent: right-hand cut).
     #[serde(default, skip_serializing_if = "is_false")]
     pub cutter_left_hand: bool,
+    /// The number of starts (#4740); the lead is this times the pitch.
+    /// Absent - every older file - is 1; written only when more.
+    #[serde(default = "one_start", skip_serializing_if = "is_one_start")]
+    pub thread_starts: u8,
+}
+
+impl Default for ThreadPassesDto {
+    fn default() -> Self {
+        ThreadPasses::default().into()
+    }
+}
+
+/// The start count an absent key reads (#4740): a single-start thread.
+pub(super) fn one_start() -> u8 {
+    1
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(super) fn is_one_start(v: &u8) -> bool {
+    *v == 1
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,6 +219,7 @@ impl From<ThreadPasses> for ThreadPassesDto {
             depth_allowance: p.allowance,
             spindle_reverse: p.spindle_reverse,
             cutter_left_hand: p.cutter_left,
+            thread_starts: p.starts,
         }
     }
 }
@@ -209,6 +236,7 @@ impl From<ThreadPassesDto> for ThreadPasses {
             allowance: d.depth_allowance,
             spindle_reverse: d.spindle_reverse,
             cutter_left: d.cutter_left_hand,
+            starts: d.thread_starts,
         }
     }
 }

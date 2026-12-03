@@ -40,6 +40,14 @@ unstated capability into existence.
   — the same tilt test the RTCP judgment and `can_tilt` read, one law
   at three sites): an XYZ machine with A/B trunnions or a tilt head is
   a MILL whose axes can lean, not a mill-turn.
+- `general.operator_side` (#2632, optional) ∈ `"-X"` | `"+X"` | `"-Y"` |
+  `"+Y"`: the side of the work envelope from which the operator looks
+  into it, named by the world axis that points from the envelope to the
+  operator. The viewport draws an arrow and the text "Operator side"
+  there. Unstated takes the default of the kind: `"+Y"` for a lathe (the
+  lathe view shows the turning plane from there), `"-Y"` (the front) for
+  each other kind. Any other word REFUSES the file by name. Display
+  only: no check and no post reads it.
 - `wire_edm` / `sinker_edm` (#530, part of #290) are DECLARED only: no
   axis inventory infers an EDM. A wire machine needs X and Y (U and V,
   the upper guide, add taper); a sinker needs Z. Neither has a spindle
@@ -54,6 +62,7 @@ unstated capability into existence.
         "wire_diameters": [0.25, 0.20],                // wire, length unit
         "awt": true,                                   // wire, automatic threading
         "tank": "submerged", "flushing": "high",       // wire (#1499): submerged|non-submerged, high|low; unstated = set at the control
+        "skim_flushing": "low",                        // wire (#2686): high|low, the flushing of each skim pass; needs "flushing"
         "orbits": [ { "kind": "circular", "word": "..." } ],  // sinker: circular|vector|planetary + the control's word
         "max_orbit_radius": 2.0,                       // sinker, length unit
         "pickup": "...",                               // sinker, the holder system's name
@@ -68,8 +77,12 @@ unstated capability into existence.
   with no `(` `)`, or the file is refused by the name. A sinker post
   reads `metric` / `inch` (the unit word), `pickup` (`{tool}`),
   `reference` (`{offset}`, the electrode's pickup offset), `condition`
-  (`{id}`), `depth` (the servo burn, `{z}` and optionally `{f}`) and
-  `end` (`SINKER_CODES`); the wire post (#533) reads its own names. A
+  (`{id}`), `depth` (the servo burn, `{z}` and optionally `{f}`),
+  `side` (the lateral servo burn, all of `{x}` `{y}` `{z}` `{f}` required),
+  and `end` (`SINKER_CODES`); the wire post (#533) reads its own names.
+  The `side` coordinates are absolute endpoints in the work offset.
+  The post converts coordinates and feed to the document's units.
+  A Side Burn needs `side`; a straight burn does not. A
   code the post needs and the file does not state refuses the post by
   name. No vendor codes ship - fill them from the control's manual.
 
@@ -86,7 +99,8 @@ unstated capability into existence.
   key). Like plasma, an EDM head states no `spindle`, `live_tool` or
   coolant list (`post::machine::edm_refusals`, read by the reader and
   the Machines pane's validator alike); a rotary is allowed. No vendor
-  values are shipped. The empty sinker template (`sinker-edm.mch`, #1135)
+  values are shipped; the ALC400G's example starter set (#3214) is
+  marked EXAMPLE in its description and its condition notes. The empty sinker template (`sinker-edm.mch`, #1135)
   is in the built-in library with the sinker post (`sinker-iso.cps`,
   #542): posting on it refuses by name for each missing `edm.codes` role
   until the user fills them. No wire machine is in the library yet (the
@@ -96,7 +110,9 @@ unstated capability into existence.
   are posted against).
 
 - `edm.conditions[]` (#531): the generator conditions the user states
-  from their machine's manual. None ship. CamCraft reads only the
+  from their machine's manual. Only `sodick-alc400g.mch` ships rows
+  (#3214): an example starter set, each row's `notes` starting
+  `EXAMPLE`, for the user to replace. CamCraft reads only the
   geometry a path needs; power and flushing stay the control's, picked
   by `id`. Each entry is an object of these keys only (any other key
   refuses by name: `edm condition "C1" gapp is not a condition key`):
@@ -139,7 +155,12 @@ unstated capability into existence.
 - `kinematics.default.parts` is the physical tree — `table` and `head`
   parts frame it; `linear` and `rotary` parts are the driven axes
   (`collect_axes` walks it depth-first: the nest chain is the
-  kinematics, the limit table is flat). Each axis part:
+  kinematics, the limit table is flat). The tree itself is read by
+  `post::machine::parse_mch_tree` (#2583, `MachineTree`): each part
+  with its `id`, its parent and its moving side - an axis with a `head`
+  part below it moves the tool, each other axis moves the table. That
+  reader refuses a part with no `id`, a repeated `id` and a `type`
+  outside the four words, by the part id and the key. Each axis part:
   - `name` (or `id`) — the RS-274 LETTER for driven parts (see
     convention below); `X`/`Y`/`Z` map to their direction, other
     linear names are dropped by the mirror.
@@ -232,7 +253,15 @@ unstated capability into existence.
     file by name; absent is "not limited" - a stated `false` makes the
     program gate refuse every tap cycle by name, whatever the post; the
     Tormach mills, routers and lathes state it - the lathes from their
-    G33.1 rigid-tap pages, #795); and
+    G33.1 rigid-tap pages, #795; `mikron-wf3-dcm-linuxcnc.mch` states
+    `rigid_tapping: false` - its published HAL does not connect the
+    spindle index to the encoder's index-enable pin, which G33.1 needs -
+    with manual tool change and flood-only coolant for the LinuxCNC
+    post, #3244); `direction_output` (#4292: `true` | `false`, anything
+    else refuses the file by name; the control has a spindle direction
+    output - only a stated `true` lets the Grbl 1.1 post write `M4` for
+    a reverse section, and unstated or `false` keeps its refusal by
+    name; no shipped file states it); and
     `tool_station { max_tool_length, max_tool_diameter, coolants }`.
     Separately from first-match, the checker also COUNTS (M5.3 C):
     `Machine.spindles` is how many head parts anywhere in the tree
@@ -263,6 +292,43 @@ unstated capability into existence.
     flood code and a Flood op on it is refused by name. A file that
     keeps its list at `tooling.coolants` instead of on the station also
     reads.
+- `kinematics.default.urdf` (#3638, optional object): the URDF machine
+  model of the file, and the URDF joint that each axis letter drives.
+  A file that states no `urdf` reads as before. `parse_mch_tree` reads
+  the block into `MachineTree.urdf` (`UrdfSpec`); `parse_mch` and
+  `Machine` do not read it. This reader opens no URDF file.
+
+      "urdf": {
+        "file": "cell/mill.urdf",
+        "joints": { "X": "slide_x", "Y": { "joint": "slide_y", "sign": -1, "zero": 12.5 } },
+        "root_frame": { "offset": [0, 0, 100], "rpy": [0, 0, 90] },
+        "tool_link": "spindle_nose",
+        "table_link": "table_top"
+      }
+
+  - `file` (required): the relative path of the URDF file, not empty.
+    An absolute path (`/...`, `\...`, `C:...`), a null byte and a URL
+    (`http://`, `https://`, `package://`, each `scheme://`) REFUSE.
+  - `joints` (required): an object keyed by axis letter. The letter is
+    read without its case, as in `controller.synced_configuration.parts`.
+    A value is a joint name (`sign` 1, `zero` 0), or
+    `{ "joint": "<name>", "sign": 1 | -1, "zero": <number> }`. `zero` is
+    the joint value at axis zero: the file length unit on a linear axis
+    (scaled to mm), degrees on a rotary axis (never scaled).
+  - `root_frame` (optional): `{ "offset": [x, y, z], "rpy": [rx, ry, rz] }`,
+    the URDF root link in machine coordinates. `offset` is scaled to mm.
+    `rpy` stays in degrees. An unstated vector is zero.
+  - `tool_link` and `table_link` (optional): URDF link names, not empty.
+  - Refusals, each by name (`urdf_refusals`, the one list for
+    `parse_mch_tree` and `validate_text`):
+    - an unknown key in `urdf`, in `root_frame` or in a joint entry;
+    - a driven axis (`linear` or `rotary` part) with no entry in `joints`;
+    - a letter in `joints` that is not a driven axis of `parts`;
+    - a letter stated twice (`"x"` and `"X"`);
+    - two letters with the same joint name;
+    - a `sign` that is not 1 or -1, or a `zero`, `offset` or `rpy` that
+      is not finite (also after the conversion to mm);
+    - a file that states `urdf` and a per-part `body` (#2591).
 - `controller.synced_configuration.parts` is keyed BY LETTER:
   `{ "coordinate": i, "max_normal_speed": r, "max_rapid_speed": r }`.
   The kinematics tree decides WHICH axes exist; this table says how
@@ -275,6 +341,38 @@ unstated capability into existence.
   posts like `fanuc.cps` and `doosan-dnm.cps` refuse `G43.4` while
   CAM-side IK posts receive the full rotary chain). Absent infers
   controller RTCP geometrically from rotary tilt vectors.
+- `controller.identity` (#3181, optional object) records the installed
+  control model and its exact NC software identifier. For example:
+  `{"model":"iTNC 530","nc_software":"340490-03"}`. Both are strings.
+  Optional `installed_options` lists distinct option identifiers as
+  strings. An absent list means unknown; `[]` means none installed.
+  The file states facts only. Each post decides which documented
+  releases and operations it serves.
+- `tooling.tool_change` (#3181, optional string) is `manual`,
+  `manual-retract-top`, or `changer`. The middle value requires the
+  physical upper change position before manual tool release. A post
+  must verify whether its proposed procedure serves the installation.
+- `tooling.d_number` (#4143, optional string) is `first-edge` or
+  `tool-number`. It tells a post that writes a D word in the tool call
+  (the Siemens 840D post) which offset data block to select. Unstated
+  reads `first-edge`: D1, the first cutting edge of the active tool
+  (840D sl Fundamentals, section 6.6, "D number = cutting edge number").
+  State `tool-number` only for a control set to free D numbers where the
+  shop gives each tool the D number equal to its T number.
+- `controller.work_offset_max` (#4088, optional whole number 1..255) is
+  the highest work offset that the control holds. On a Heidenhain
+  control it is the last row of the preset table (`PRESET.PR`): a table
+  with rows 0..5 states 5. The post engine refuses a higher offset by
+  setup name, for each post. Unstated keeps the post's own limit. A
+  value above the post's limit does not raise that limit.
+- `controller.post` (#2374, optional string): the name of the built-in
+  post (`posting::BUILTINS`) that writes this machine's programs. The
+  Setup page offers it when the machine is mounted and the setup posts
+  with another registry post; it never changes a setup's post by itself
+  and never offers over a `.cps` file post. The validator refuses, at
+  this key, a name that is not a built-in post or a post that does not
+  serve the machine's kind; the reader refuses anything but a non-empty
+  string. A shipped file states it only where its pairing is known.
 - `tooling.number_of_tools`: DISTINCT tool positions the program may
   call (a double-tier of the same 40 stations is 40, not 80); a
   program asking for a tool number above it is a checker refusal.
@@ -291,6 +389,19 @@ unstated capability into existence.
   change, and a holder that cannot take the tool's shank is left off
   with a named note. `tooling.mount_source` is free text the reader
   never reads: the public page the mount was taken from.
+- `tooling.reserved` (#2604, optional list): controller tool selectors
+  that a cutting tool must not take. Each entry is
+  `{ "number": n, "name": "...", "use": "probe" | "tool_setter" }`.
+  State `number`, `name`, or both. `number` is a whole number in
+  1-99999 (T0 clears the spindle). `name` is printable ASCII with no
+  surrounding spaces, and compares without ASCII case. The reader refuses
+  BY NAME (`tooling.reserved[i]...`): an unknown key, a missing selector,
+  another `use`, a number out of range, and a number or name stated two
+  times. Absent reserves nothing. A cutting tool on a reserved number or
+  name refuses at each tool command, at verify and at post; a probe can
+  take a `probe` entry. A shipped file states an entry only where a
+  public manual of the maker names the pocket: name that document in the
+  file.
 
 ## What the script sees
 
@@ -304,6 +415,20 @@ direction, travel[min,max] }` (geometry only — no speeds), and
 stated LINEAR rates — absent everywhere → 0 → silence, never a fake
 ceiling), `spindleMax` rpm, `coolants[]`, `rotaries[]
 {name, direction, travel}`, and `rtcp`.
+
+- `spindleMin` gives the minimum spindle speed in rpm, or zero when unstated.
+- `controllerIdentity`, when stated, has `model`, `nc_software` and an
+  optional `installed_options` list. An absent list means unknown. An empty
+  list means the installation has no options.
+- `heidenhainDialect`, when the machine states a controller identity, is
+  the result of the HEIDENHAIN dialect resolver (#4095,
+  `camcraft_post::post::heidenhain_dialect`): the profile name and its
+  capability flags, or `{ "error": "<why>" }` for an identity that the
+  table does not know. Each HEIDENHAIN post refuses by name what it cannot
+  serve. Other posts ignore it.
+- `linearAxes` lists the linear axis letters when the machine states a
+  controller identity. It includes additional linear axes, such as W.
+- `toolChangeMode`, when stated, is `manual`, `manual-retract-top` or `changer`.
 
 `rtcp` defaults to GEOMETRIC derivation: true iff some rotary states a
 direction that is not the Z column (z² < 0.99·(x²+y²+z²)) AND

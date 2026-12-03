@@ -1,7 +1,15 @@
 //! M1.1 acceptance: everything is a command, undo/redo is exact, and
 //! malformed input never enters the history.
 //!
-//! Gate map (M4.4): covers app::commands, app::geometry, app::model, app::operation, app::schema, geometry::geometry::stock, tools::tools, app::units, app::world.
+//! Gate map (M4.4): covers app::commands, app::geometry, app::model, app::operation, app::schema, geometry::geometry::stock, tools::tools, app::units, app::world,
+//! app::pick::model_plane, app::commands::align_model (#4565).
+
+// #4565: one model's picked face onto the setup Z plane - the solve.
+#[path = "commands_undo/model_z_solve.rs"]
+mod model_z_solve;
+// #4565: the same, as the one undoable `AlignModelToZPlane`.
+#[path = "commands_undo/model_z_align.rs"]
+mod model_z_align;
 
 use std::path::{Path, PathBuf};
 
@@ -360,7 +368,7 @@ fn cat_tool(name: &str) -> camcraft_app::tools::Tool {
 }
 
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false,
+    OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
         cut_z: Height::fixed(4.5),
@@ -369,6 +377,7 @@ fn face_params() -> OpParams {
         feed: 1200.0,
         plunge_feed: 300.0,
         climb: true,
+        picks: Default::default(),
     }
 }
 
@@ -529,7 +538,7 @@ fn set_geometry_refusals_never_write_the_world() {
     let before = op_src(&world, "G1");
 
     // Op that does not exist: NotFound.
-    let ghost = GeoSel { entity: "part".into(), feature: top };
+    let ghost = GeoSel { entity: "part".into(), feature: top.clone() };
     assert!(matches!(
         SetOperationGeometry::new(&world, "no-op", vec![ghost.clone()]),
         Err(CommandError::NotFound(_))
@@ -544,7 +553,7 @@ fn set_geometry_refusals_never_write_the_world() {
         SetOperationGeometry::new(
             &world,
             "G1",
-            vec![GeoSel { entity: "gone".into(), feature: top }]
+            vec![GeoSel { entity: "gone".into(), feature: top.clone() }]
         ),
         Err(CommandError::NotFound(_))
     ));

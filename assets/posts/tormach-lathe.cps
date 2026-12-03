@@ -33,6 +33,10 @@ programUnits = "mm inch"; // #902: writes the document's unit (postOptions.Units
 // Explain G-code (#1399): T0101 is tool 1, offset 1 (the PathPilot lathe
 // T word above), never "tool 101". Read only when Explain is on.
 explainTool = "station-offset";
+explains = "paren"; // #1389: PathPilot comments and LinuxCNC extended coordinate systems
+explainWords = {
+  "G59.1": "WORK OFFSET 7", "G59.2": "WORK OFFSET 8", "G59.3": "WORK OFFSET 9"
+};
 // liveTooling is NOT declared: PathPilot's lathe tables list no C axis
 // and no live-tool words, so the engine refuses a C-axis section by
 // name before this script ever sees it.
@@ -194,7 +198,11 @@ function block(words) {
   for (var i = 0; i < words.length; i++) {
     if (words[i] !== "" && words[i] !== null && words[i] !== undefined) a.push(words[i]);
   }
-  if (a.length > 0) writeln(a.join(" "));
+  if (a.length > 0) {
+    var line = a.join(" "), c = explain(a);
+    if (c && line.length + 1 + c.length <= 80) line += " " + c;
+    writeln(line);
+  }
 }
 function msg(s) { if (typeof message === "function") message(s); else writeln("(" + clean(s, 200) + ")"); }
 // Refuse by name, once per reason per program (per-line is noise).
@@ -286,7 +294,13 @@ function joinDash(parts) {
   for (var i = 0; i < parts.length; i++) if (parts[i]) a.push(parts[i]);
   return a.join(" - ");
 }
-function note(s) { block(["(" + s + ")"]); }
+// LinuxCNC reads some comments as commands - (MSG,..) (DEBUG,..)
+// (PRINT,..) (LOG..) (PROBEOPEN ..) (ABORT,..) and AXIS's (AXIS,..), the
+// keyword in any case (LinuxCNC G-code manual, "Comments", "Messages",
+// "Probe Logging", "Logging", "Debug Messages"). A comment whose text
+// would open with one is led by "- ", so user text stays inert.
+var ACTIVE = /^\s*(MSG|DEBUG|PRINT|LOG|LOGOPEN|LOGAPPEND|LOGCLOSE|PROBEOPEN|PROBECLOSE|ABORT|AXIS|PY|PYRUN)\b/i;
+function note(s) { block(["(" + (ACTIVE.test(s) ? "- " + s : s) + ")"]); }
 function commentParam(name, value) {
   if (name === "SetupName") setupName = clean(value);
   else if (name === "OperationName") opName = clean(value);
@@ -316,7 +330,7 @@ function toolNote() {
 }
 // A WARN record (only a gate-refused program carries one) is voiced as
 // a cleaned comment - never a bare line, never a nested parenthesis.
-function onComment(s) { flushPass(); note(clean(s, 200)); }
+function onComment(s) { flushPass(); note(commentText(s)); }
 // The bar-feeder lifecycle (M5.2): PathPilot states no feeder words, so
 // the intent is a comment, the advance in the program's own unit.
 function onPartLoading() {
@@ -331,14 +345,14 @@ function onPartUnloading() { flushPass(); note("PART UNLOAD"); }
 // on: G7 diameter X, G18 ZX plane, the unit (before any motion, as
 // Tormach asks), absolute positions, incremental arc centres (G91.1,
 // stated, never assumed), no cutter comp, feed per revolution. Path
-// blending gets an explicit tolerance: a bare G64 is "no tolerance" in
-// plain LinuxCNC (0.001 in, or its 0.025 mm twin).
+// blending gets an explicit 0.001 in tolerance in both program units.
+// Tormach's Post Processor Guidelines specify inches for G64 (#4516).
 function onOpen() {
   inch = typeof postOptions !== "undefined" && postOptions.Units === "inch";
   var nm = (typeof machine !== "undefined" && machine.name) || "CAMCRAFT";
   note(clean(nm));
   block(["G7", "G18", inch ? "G20" : "G21", "G90", "G91.1", "G40", "G95"]);
-  block(["G64", inch ? "P0.001" : "P0.025"]);
+  block(["G64", "P0.001"]);
 }
 
 // Cutter compensation in the control: on a lathe G41/G42 is tool NOSE
@@ -633,12 +647,44 @@ function meridianArc(p) {
   if (r0 === null || r1 === null || rc === null) return;
   if (!has(c.K)) { refuse("arc without a K centre word"); return; }
   if (fedFromG30("an arc")) return;  // #1604
+  // #3442: an arc whose written ends coincide is no arc block (arcFate,
+  // PRELUDE), on this post's own X (radius) and Z words; the stream's
+  // direction seen in the (Z, radius) frame is the block's own.
+  var cwB = p.CircularDirection === "CW";
+  if (yz) cwB = !cwB;
+  var shape = {
+    plane: "XZ", ccw: !cwB, rotary: false,
+    start: { X: r0, Y: 0, Z: p.StartZ }, end: { X: r1, Y: 0, Z: p.Z }, center: { X: rc, Y: 0, Z: c.K }
+  };
+  function posWord(k, v) { return k === "X" ? xWord(v) : (k === "Z" ? zWord(v) : ""); }
+  // #4517: I K are increments from the WRITTEN start, fitted so that the
+  // written start and end radii agree within the control's limit: 0.002
+  // mm (G21), 0.0002 in (G20) (arcCentreFit, PRELUDE). X is a diameter
+  // word (scale 2); the radii here are origin-relative already.
+  var fit = arcCentreFit(shape, {
+    word: posWord, fmt: fu, rel: function (k, v) { return k === "Z" ? v - orgZ : v; },
+    unit: inch ? 25.4 : 1, step: inch ? 0.0001 : 0.001, tol: inch ? 0.0002 : 0.002,
+    scale: function (k) { return k === "X" ? 2 : 1; }
+  });
+  // #3474: the centre the control reads: the written start plus the
+  // written I (a radius, doubled to the diameter X scale) and K.
+  var fate = arcFateOf(shape, posWord, fit ? fit.inc : function (k, d) { return (k === "X" ? 2 : 1) * _arcWordNum(fu(d)); });
+  if (fate !== "arc") {
+    // #3474: a short arc whose written ends differ on one ray: the feed move.
+    if (fate === "linear") block(["G1", xWord(r1), zWord(p.Z), feedWord(p.FeedRate)]);
+    at(r1, p.Z);
+    return;
+  }
+  if (fit && !fit.ok) {
+    refuse("arc whose start radius and end radius differ by more than " + (inch ? "0.0002 in" : "0.002 mm") + " as written - the control stops on it; regenerate the toolpath");
+    return;
+  }
   var cw = p.CircularDirection === "CW";
   if (yz) cw = !cw;                       // the +Y meridian seen from +Y is mirrored
   block([
     cw ? "G2" : "G3",
     xWord(r1), zWord(p.Z),
-    "I" + fu(rc - r0), "K" + fu(c.K - p.StartZ),
+    "I" + (fit ? fit.text.X : fu(rc - r0)), "K" + (fit ? fit.text.Z : fu(c.K - p.StartZ)),
     feedWord(p.FeedRate),
   ]);
   at(r1, p.Z);
@@ -727,7 +773,9 @@ function g76Wanted() { return typeof postOptions !== "undefined" && postOptions.
 // exactly the grid numbers chosen here, never three roundings that
 // disagree. The root is rounded OUTWARD (never deeper than the
 // record's minor diameter - a deeper root is a gouge of the thread
-// form); J, the first depth, is rounded shallower.
+// form); J, the first depth, is rounded shallower - unless the
+// shallower J would make the control cut one pass more than the record
+// lays (#1619, below).
 function gridStep() { return inch ? 0.0001 : 0.001; }
 function gridOf(mm) { return len(mm) / gridStep(); }               // mm -> grid steps (real)
 function gridWord(n) { return trim0(Number(n * gridStep()).toFixed(inch ? 4 : 3)); }
@@ -780,6 +828,16 @@ function g76Why(p, r0, r1) {
   if (rev !== spinRev) {
     return "a " + p.Hand + "-hand thread cut " + (p.EndZ < p.Z ? "toward" : "away from") + " the chuck needs " + (rev ? "M4" : "M3") + ", the section's spindle runs " + (spinRev ? "M4" : "M3");
   }
+  // #2952 (the law of #2878): the public LinuxCNC G-code reference's
+  // G76 section says that, with no entry taper (this post writes no E
+  // / L), the tool rapids to the cut depth at the start Z, then
+  // synchronizes and cuts. If the start point stands above
+  // material (not in free air in front of the end face or in a relief
+  // groove wider than the insert), refuse the cycle by name and never
+  // write it. A record without the value (an older cache) reads false.
+  if (p.StartInAir !== true) {
+    return "the start point is above material (G76 moves the insert to pass depth at rapid traverse) - start the thread in free air in front of the end face or in a relief groove wider than the insert, regenerate the operation, or choose G33 passes";
+  }
   return null;
 }
 
@@ -789,12 +847,28 @@ function g76Grid(p, r0) {
   var x = Math.round(gridOf(2 * r0));
   var peak = Math.round(gridOf(p.MajorDiameter));
   var root = Math.ceil(gridOf(p.MinorDiameter) - 1e-6);   // outward: never deeper than the minor
-  var j = Math.floor(gridOf(2 * p.FirstDepth) + 1e-6);     // shallower: never a heavier first cut
+  var jRec = gridOf(2 * p.FirstDepth);                     // the record's first depth, real
   var k = peak - root;
   if (!(x - peak >= 1)) return { why: "the drive line is not clear of the crest at the control's resolution" };
   if (!(k >= 1)) return { why: "the thread depth is below the control's resolution" };
+  // #1619: R1 (LinuxCNC: "R1.0 selects constant depth") cuts J, 2J, ...
+  // and clamps the last pass at K, so the control cuts ceil(K/J)
+  // passes. The record lays ceil(height / first depth) equal rungs
+  // (g76Why holds the equal ladder); J must make the control's count
+  // that same number: (n-1)J < K <= nJ. J is the grid's shallower
+  // rounding when that keeps the count; when it would add a pass, the
+  // one grid step up - never a full step heavier than the record's
+  // first depth. Anything else is refused by name.
+  var n = Math.max(1, Math.ceil(p.ThreadHeight / p.FirstDepth - 1e-9));
+  var lo = Math.ceil(k / n);                                // nJ >= K
+  var hi = n > 1 ? Math.floor((k - 1) / (n - 1)) : k;       // (n-1)J < K
+  var j = Math.min(Math.floor(jRec + 1e-6), hi);            // shallower: the record's first cut or less
+  if (j < lo) j = lo;                                       // shallower adds a pass: one step up
   if (!(j >= 1)) return { why: "the first-pass depth is below the control's resolution" };
-  return { x: x, i: peak - x, j: Math.min(j, k), k: k };
+  if (!(j <= hi && j - jRec < 1 - 1e-6)) {
+    return { why: "no first depth J on the control's grid makes R1's equal ladder cut the record's " + n + " passes (K " + gridWord(k) + ")" };
+  }
+  return { x: x, i: peak - x, j: j, k: k };
 }
 
 // A THREAD record: with G76 chosen, a rapid to the drive line at the

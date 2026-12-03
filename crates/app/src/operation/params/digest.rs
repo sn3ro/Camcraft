@@ -4,6 +4,96 @@
 
 use super::*;
 
+/// Pass starts at (#3316, #3354, #3355): written only off Auto, so every
+/// earlier operation keeps the digest it had. One byte pair for every kind.
+pub(super) fn write_pass_start(s: crate::machining2d::PassStart, h: &mut std::hash::DefaultHasher) {
+    match s {
+        crate::machining2d::PassStart::Auto => {}
+        crate::machining2d::PassStart::Inside => h.write_u8(0xC1),
+        crate::machining2d::PassStart::Outside => h.write_u8(0xC2),
+    }
+}
+
+/// Corner relief (#2400): written only when non-default, so every
+/// operation without relief keeps its digest.
+pub(super) fn write_corner_relief(
+    cr: &crate::machining2d::CornerRelief,
+    h: &mut std::hash::DefaultHasher,
+) {
+    if cr.is_off() {
+        return;
+    }
+    h.write_u8(0xC7);
+    h.write_u8(match cr.kind {
+        crate::machining2d::CornerReliefKind::None => 0,
+        crate::machining2d::CornerReliefKind::Dogbone => 1,
+        crate::machining2d::CornerReliefKind::TBone => 2,
+    });
+    h.write_u8(match cr.tbone_direction {
+        crate::machining2d::TBoneDirection::LongEdge => 0,
+        crate::machining2d::TBoneDirection::ShortEdge => 1,
+        crate::machining2d::TBoneDirection::Horizontal => 2,
+        crate::machining2d::TBoneDirection::Vertical => 3,
+    });
+    h.write_usize(cr.overrides.len());
+    for ov in &cr.overrides {
+        w(h, ov.at.x);
+        w(h, ov.at.y);
+        h.write_u8(match ov.choice {
+            crate::machining2d::CornerReliefChoice::None => 0,
+            crate::machining2d::CornerReliefChoice::Dogbone => 1,
+            crate::machining2d::CornerReliefChoice::TBoneFirst => 2,
+            crate::machining2d::CornerReliefChoice::TBoneSecond => 3,
+            crate::machining2d::CornerReliefChoice::TBoneX => 4,
+            crate::machining2d::CornerReliefChoice::TBoneY => 5,
+        });
+    }
+}
+
+/// The arc-turn radius (#1759), after the blend tag: written only when
+/// set, so every earlier blended operation keeps its digest.
+pub(super) fn write_blend_radius(h: &mut std::hash::DefaultHasher, r: Option<f64>) {
+    if let Some(r) = r {
+        h.write_u8(0xB4);
+        w(h, r);
+    }
+}
+
+/// The blend tag and its radius, written only for arc turns: a legacy
+/// (sharp) operation keeps the digest it was cached under.
+pub(super) fn write_blend(h: &mut std::hash::DefaultHasher, on: bool, r: Option<f64>) {
+    if on {
+        h.write_u8(0xB1);
+        write_blend_radius(h, r);
+    }
+}
+
+/// Rest machining (#1489, #2033, #1446): written only when ON, so
+/// operations without rest machining keep their digest. `entered` is
+/// `true` on 2D Pocket (`0xD7` + previous tool fields) and `false` on
+/// 2D Adaptive (`0xD9` + allowance).
+pub(super) fn write_rest(
+    rest: &Option<crate::machining2d::RestParams>,
+    h: &mut std::hash::DefaultHasher,
+    entered: bool,
+) {
+    let Some(r) = rest else {
+        return;
+    };
+    if entered {
+        h.write_u8(0xD7);
+        for v in [r.previous_tool_diameter, r.previous_corner_radius, r.previous_stock_to_leave, r.allowance] {
+            w(h, v);
+        }
+    } else {
+        h.write_u8(0xD9);
+        w(h, r.allowance);
+    }
+    if r.source == crate::machining2d::RestSource::PreviousOperations {
+        h.write_u8(0xD8);
+    }
+}
+
 /// One scalar, as its bit pattern.
 pub(super) fn w(h: &mut std::hash::DefaultHasher, v: f64) {
     h.write(&v.to_bits().to_le_bytes());
@@ -68,6 +158,26 @@ pub(super) fn wp2(h: &mut std::hash::DefaultHasher, p: Point2) {
     w(h, p.y);
 }
 
+/// #2774: a radial height - a source word plus an offset; the digest
+/// carries both so a change to either regenerates once.
+pub(super) fn wr_opt(
+    h: &mut std::hash::DefaultHasher,
+    v: Option<RadialHeight>,
+) {
+    match v {
+        None => h.write_u8(0),
+        Some(r) => {
+            h.write_u8(1);
+            h.write_u8(match r.source {
+                crate::operation::RadialSource::StockOd => 0,
+                crate::operation::RadialSource::ModelMaxRadius => 1,
+                crate::operation::RadialSource::Absolute => 2,
+            });
+            w(h, r.offset);
+        }
+    }
+}
+
 /// The 3+2 index (M5.1 stage B): a tilt changes every move the
 /// generator makes, so it changes the digest. Presence first, then the
 /// basis version (omitted for legacy version 0), then the two letters
@@ -101,9 +211,9 @@ impl OpParams {
         // touched them keeps the digest it was cached under. (A contour
         // saved with the old stay-down ramp goes Stale once and
         // regenerates the same path - the mechanism saying so.)
-        // (The runtime centre-cutting flag is the tool's, never the op's.)
+        // (The runtime centre-cutting flag, tip corner and flute are the tool's, never the op's.)
         if let Some(l) = self.links().map(|l| crate::links::Links {
-            approach: crate::links::Approach { center_cutting: true, ..l.approach },
+            approach: crate::links::Approach { center_cutting: true, tool_corner: 0.0, tool_flute: f64::INFINITY, ..l.approach },
             ..*l
         })
             && l != self.default_links()
@@ -152,6 +262,13 @@ impl OpParams {
                 if a.predrilled {
                     h.write_u8(0xC7);
                 }
+                // #3745: the approach distance outside the stock - bytes
+                // only when it differs from the default, so every earlier
+                // approach keeps its digest.
+                if a.approach_distance.to_bits() != crate::links::Approach::DEFAULT.approach_distance.to_bits() {
+                    h.write_u8(0xCA);
+                    w(h, a.approach_distance);
+                }
                 // M13.11: control compensation moves what the post
                 // writes - a byte only when on, so every earlier
                 // approach keeps its digest.
@@ -163,17 +280,24 @@ impl OpParams {
                 if a.compensation == crate::links::Compensation::Wear {
                     h.write_u8(0xC6);
                 }
-                // #1448: the user's start point - bytes only when set.
-                if let Some(q) = a.start_point {
-                    h.write_u8(0xC7);
-                    w(h, q.x);
-                    w(h, q.y);
+                // #2012: the equal-steps ladder moves every level - a
+                // byte only when on, so every earlier approach keeps
+                // its digest.
+                if a.equal_steps {
+                    h.write_u8(0xC9);
                 }
-                // #1473: the exit point - bytes only when set.
-                if let Some(q) = a.exit_point {
-                    h.write_u8(0xC8);
-                    w(h, q.x);
-                    w(h, q.y);
+                // #4720: a stated feed-start height moves the plunges -
+                // bytes only when stated, so `Auto` keeps the digest.
+                match a.feed_start {
+                    crate::links::FeedStart::Auto => {}
+                    crate::links::FeedStart::AboveMaterial(v) => {
+                        h.write_u8(0xCB);
+                        w(h, v);
+                    }
+                    crate::links::FeedStart::AbsoluteZ(v) => {
+                        h.write_u8(0xCC);
+                        w(h, v);
+                    }
                 }
                 match a.lead_out {
                     None => h.write_u8(0xFF),
@@ -195,6 +319,41 @@ impl OpParams {
                         w(h, length);
                     }
                 }
+            }
+        }
+    }
+
+    /// The operation-level picks (#3339). `WireContour` writes its first 2D
+    /// start in `stamp_cutting`; extra picks, Z coordinates, and other ops
+    /// digest here (nothing when empty so earlier stamps stay unchanged).
+    pub(super) fn stamp_picks(&self, h: &mut std::hash::DefaultHasher) {
+        let picks = self.path_picks();
+        if picks.is_empty() {
+            return;
+        }
+        if matches!(self, OpParams::WireContour(_)) {
+            let has_z = picks.start.iter().chain(picks.exit.iter()).any(|p| p.z.is_some());
+            if !has_z && picks.start.len() <= 1 && picks.exit.is_empty() {
+                return;
+            }
+            h.write_u8(0xCA);
+        }
+        for p in &picks.start {
+            h.write_u8(0xC7);
+            w(h, p.xy.x);
+            w(h, p.xy.y);
+            if let Some(z) = p.z {
+                h.write_u8(1);
+                w(h, z);
+            }
+        }
+        for p in &picks.exit {
+            h.write_u8(0xC8);
+            w(h, p.xy.x);
+            w(h, p.xy.y);
+            if let Some(z) = p.z {
+                h.write_u8(1);
+                w(h, z);
             }
         }
     }

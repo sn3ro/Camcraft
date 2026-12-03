@@ -8,6 +8,7 @@ use camcraft_app::geometry::{Aabb, Triangle};
 use camcraft_app::model;
 use camcraft_app::operation::{self, Height, OpParams, SrcRef, Tilt};
 use camcraft_app::schema::{Location, Operation, SetupDef};
+use camcraft_app::sketch_data::SketchData;
 use camcraft_app::units::Unit;
 use flecs_ecs::prelude::{Entity, World};
 
@@ -18,11 +19,20 @@ impl PartialEq for Mesh {
     }
 }
 
+struct SketchPtr(Weak<SketchData>);
+impl PartialEq for SketchPtr {
+    fn eq(&self, rhs: &Self) -> bool {
+        self.0.ptr_eq(&rhs.0)
+    }
+}
+
 #[derive(PartialEq)]
 struct Body {
     name: String,
     entity: Entity,
     mesh: Option<Mesh>,
+    sketch: Option<SketchPtr>,
+    sketch_setup: Option<String>,
     pose: Option<Location>,
     stock: bool,
     fixture: bool,
@@ -58,10 +68,13 @@ impl Key {
                 .into_iter()
                 .map(|(name, entity)| {
                     let mesh = model::facets_of(world, &entity);
+                    let sk = camcraft_app::sketch::sketch_of(world, &entity);
                     Body {
                         name,
                         entity,
                         mesh: mesh.map(|m| Mesh(Arc::downgrade(&m))),
+                        sketch: sk.as_ref().map(|s| SketchPtr(Arc::downgrade(&s.data))),
+                        sketch_setup: sk.and_then(|s| s.setup),
                         pose: model::transform_of(world, &entity),
                         stock: model::is_stock(world, &entity),
                         fixture: model::is_fixture(world, &entity),
@@ -75,6 +88,18 @@ impl Key {
 }
 type HeightRead = (Option<SrcRef>, Height, Result<f64, &'static str>);
 
+/// The line a rotary op's radii stand about, and the two radii they read
+/// (#2774): the fitted axis as a point and a unit direction in world
+/// coordinates, the source's largest radius about it, and the setup stock's.
+/// A display read only: generation and verification fit their own.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct RadialView {
+    pub origin: [f64; 3],
+    pub dir: [f64; 3],
+    pub part_rho: f64,
+    pub stock_rho: Option<f64>,
+}
+
 #[derive(PartialEq)]
 struct AdviceKey {
     geometry: Key,
@@ -84,6 +109,13 @@ struct AdviceKey {
     src: SrcRef,
     params: OpParams,
     this: Option<String>,
+}
+
+#[derive(PartialEq)]
+struct UnresolvedKey {
+    geometry: Key,
+    src: Option<SrcRef>,
+    params: OpParams,
 }
 
 struct Entry {
@@ -96,6 +128,58 @@ thread_local! {
     static BUILDS: Cell<u64> = const { Cell::new(0) };
     static ADVICE: RefCell<Option<(AdviceKey, Option<String>)>> = const { RefCell::new(None) };
     static ADVICE_BUILDS: Cell<u64> = const { Cell::new(0) };
+    static UNRESOLVED: RefCell<Vec<(UnresolvedKey, Option<String>)>> = const { RefCell::new(Vec::new()) };
+    static UNRESOLVED_BUILDS: Cell<u64> = const { Cell::new(0) };
+    static RADIAL: RefCell<Option<(RadialKey, Option<RadialView>)>> = const { RefCell::new(None) };
+    static RADIAL_BUILDS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The pane-wide unresolved-heights note, cached by geometry, source and params.
+pub(crate) fn unresolved_note(
+    world: &World,
+    setup: Option<&str>,
+    src: Option<&SrcRef>,
+    params: &OpParams,
+) -> Option<String> {
+    let key = UnresolvedKey {
+        geometry: Key::of(world, setup, None),
+        src: src.cloned(),
+        params: params.clone(),
+    };
+    let hit = UNRESOLVED.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        memo.retain(|(k, _)| {
+            k.geometry.bodies.iter().all(|b| {
+                b.mesh.as_ref().is_none_or(|m| m.0.strong_count() > 0)
+                    && b.sketch.as_ref().is_none_or(|s| s.0.strong_count() > 0)
+            })
+        });
+        let i = memo.iter().position(|(k, _)| *k == key)?;
+        let entry = memo.remove(i);
+        let note = entry.1.clone();
+        memo.push(entry);
+        Some(note)
+    });
+    if let Some(note) = hit {
+        return note;
+    }
+    UNRESOLVED_BUILDS.with(|n| n.set(n.get().saturating_add(1)));
+    let note = operation::display_heights(|| operation::resolve_params(world, setup, src, params))
+        .err()
+        .map(|why| format!("{why}; set the source up or switch the reference"));
+    UNRESOLVED.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.len() >= 8 {
+            memo.remove(0);
+        }
+        memo.push((key, note.clone()));
+    });
+    note
+}
+
+#[cfg(test)]
+pub(crate) fn unresolved_builds() -> u64 {
+    UNRESOLVED_BUILDS.with(Cell::get)
 }
 
 /// The draft's display advice follows geometry, machine kind, units and program order,
@@ -188,7 +272,7 @@ pub(crate) fn height(
         {
             return *value;
         }
-        let value = build(|| {
+        let value = build(|| operation::display_heights(|| {
             let frame = operation::OpFrame::new(setup.map(str::to_owned), tilt)
                 .checked_frame()
                 .map_err(|_| "the 3+2 index commands no direction - its angles are not finite")?;
@@ -196,7 +280,7 @@ pub(crate) fn height(
                 operation::missing_source(world, setup, src, h.reference)
                     .unwrap_or("source missing")
             })
-        });
+        }));
         // Bound memory during long spinbox drags without losing a frame's rows.
         if entry.heights.len() >= 32 {
             let _ = entry.heights.remove(0);
@@ -208,6 +292,72 @@ pub(crate) fn height(
 #[cfg(test)]
 pub(crate) fn builds() -> u64 {
     BUILDS.with(Cell::get)
+}
+
+#[derive(PartialEq)]
+struct RadialKey {
+    geometry: Key,
+    src: SrcRef,
+    /// The stated-axis inputs the judged axis reads (#2772, review of
+    /// #3490): the op's own direction, the work-turning rotaries' lines
+    /// (name and stated vector - the letter law's two reads), and the
+    /// work offset origin every line anchors through. A change in any of
+    /// them can turn the work about a different line, so each is part of
+    /// the key; the free fit stays keyed by the geometry alone.
+    stated: Option<[f64; 3]>,
+    rotaries: Vec<(String, Option<[f64; 3]>)>,
+    wcs: [f64; 3],
+}
+
+/// The axis and the two radii one source reads for the rotary kinds' radial
+/// heights (#2774). The facet fit is the expensive part, so it is retained
+/// while the geometry, the source and the axis inputs stay equal: a still
+/// frame fits nothing, and a new source, a new mesh or a new axis statement
+/// fits once (#2238). The fit reads WORLD facets, so no tilt enters the
+/// key: a 3+2 index change keeps the ring. `stated` is the op's own stated
+/// rotation axis (#2772) - the judged axis reads it, so it is in the key.
+pub(crate) fn radial_axis(world: &World, setup: Option<&str>, src: &SrcRef, stated: Option<[f64; 3]>) -> Option<RadialView> {
+    let rotaries = camcraft_app::machine::of_setup(world, setup)
+        .1
+        .map(|m| {
+            m.axes
+                .iter()
+                .filter(|a| a.rotary && (a.turns_part == Some(true) || a.name.trim().eq_ignore_ascii_case("C")))
+                .map(|a| (a.name.clone(), a.axis))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let key = RadialKey {
+        geometry: Key::of(world, setup, None),
+        src: src.clone(),
+        stated,
+        rotaries,
+        wcs: camcraft_app::posting::wcs_context(world, setup).1,
+    };
+    RADIAL.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if let Some((old, view)) = memo.as_ref()
+            && *old == key
+        {
+            return *view;
+        }
+        let _span = crate::frame_cost::span("display/heights.radial_axis");
+        RADIAL_BUILDS.with(|n| n.set(n.get().saturating_add(1)));
+        let view =
+            operation::radial_context_about(world, setup, src, stated).ok().map(|c| RadialView {
+            origin: [c.axis.origin.x, c.axis.origin.y, c.axis.origin.z],
+            dir: [c.axis.dir.x, c.axis.dir.y, c.axis.dir.z],
+            part_rho: c.part_rho,
+            stock_rho: c.stock_rho,
+        });
+        *memo = Some((key, view));
+        view
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn radial_builds() -> u64 {
+    RADIAL_BUILDS.with(Cell::get)
 }
 
 #[cfg(test)]

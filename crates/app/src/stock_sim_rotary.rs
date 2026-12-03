@@ -34,21 +34,15 @@
 //!   prepends a standing rapid at the pose the program held before the
 //!   slice, so the turn is chorded, and the rapid cuts nothing.
 
-use crate::cl::{Move, MoveKind};
 use crate::operation::OpParams;
-use crate::stock_sim::{RotaryChordStats, SimOp, Stock, StockError};
 use crate::verify::RotaryAxis;
+
+// #2268: the slice cut and its pose tolerance are plain data work, so
+// they live in camcraft-sim, where the playback reaches them.
+pub use camcraft_sim::stock_sim::{rotary_pose_tol, simulate_rotary_slice};
 
 /// The column verdict's refusal of a rotary program, said once.
 pub const ROTARY_VERDICT_REFUSAL: &str = "a rotary program turns the part under a posed tool: the column verdict's height field is blind under the equator (a gouge there sits beneath an untouched top and would read clean), so it is not judged here - the radial verdict at generation stands; the field eye chords the turn at its chord class (the flute above the ball rides each sub-chord's mid pose, a chord-class flank error, not the verdict's 1e-5 class)";
-
-/// The chord sag the eye allows at the tool's farthest point from the
-/// rotary axis: a quarter cell, the same sagitta law the field chords
-/// every arc at - the picture is one chord class throughout.
-#[must_use]
-pub fn rotary_pose_tol(cell: f64) -> f64 {
-    (cell * 0.25).max(1e-9)
-}
 
 /// The refusal of a rotary kind whose chord-pass parity and cost are
 /// not proved on the field (the heavy lane of
@@ -68,11 +62,24 @@ pub const ROTARY_KIND_UNMEASURED: &str = "a rotary cut turns the part under a po
 /// Contour - 276 standing tops exact, 0 misses over 6,940 centres,
 /// 92,727 sub-chords, the eye 3,947 in 8.7 s; Rotary Offset - 440
 /// standing tops exact, 0 misses over 7,020 centres, 89,685
-/// sub-chords, the eye 3,124 in 6.4 s.
+/// sub-chords, the eye 3,124 in 6.4 s. Rotary Flow - measured
+/// 2026-11-25 (#2828, the laid bar's neck band, its passes picked
+/// between the rings at x 2 and x 16): 168 sphere-cut tops within
+/// 1.27e-5 of the law (bound 2.01e-5), 1,015 standing tops exact,
+/// 0 misses over 7,053 centres, 35,491 sub-chords, the eye 2,131
+/// sub-chords in 3.0 s.
 #[must_use]
 pub fn rotary_kind_lift(params: &OpParams) -> Option<Result<(), &'static str>> {
     match params {
-        OpParams::RotaryParallel { .. } | OpParams::RotaryContour { .. } | OpParams::RotaryOffset { .. } => Some(Ok(())),
+        OpParams::RotaryParallel { .. }
+        | OpParams::RotaryContour { .. }
+        | OpParams::RotaryOffset { .. }
+        // #2828: the flow band's chord-pass parity and cost are
+        // measured on its own program (the heavy lane of
+        // `rotary_field_parity.rs`, the note above) - the eye cuts
+        // it; the column verdict still refuses it by name, as it
+        // refuses every rotary kind.
+        | OpParams::RotaryFlow { .. } => Some(Ok(())),
         _ => None,
     }
 }
@@ -90,28 +97,4 @@ pub(crate) fn rotary_plan(
     crate::fixture::rotary_axis_of(world, op)
         .map(Some)
         .ok_or_else(|| format!("{name}: a rotary cut needs its body's fitted axis to chord the turn, and none fits - not judged"))
-}
-
-/// Cut `op`'s moves `[a, a + moves.len())` of a rotary program through
-/// the chord pre-pass, turning from the pose held before `a` (see the
-/// module law). `all` is the op's whole program, `moves` the slice.
-pub fn simulate_rotary_slice(
-    stock: &mut Stock,
-    op: &SimOp,
-    all: &[Move],
-    a: usize,
-    ax: &RotaryAxis,
-    pose_tol: f64,
-) -> Result<RotaryChordStats, StockError> {
-    let held = all.get(..a).and_then(|before| before.iter().rev().find_map(|m| m.axis));
-    let first = op.moves.first();
-    match (held, first) {
-        (Some(axis), Some(m0)) if m0.axis != Some(axis) => {
-            let mut v: Vec<Move> = Vec::with_capacity(op.moves.len() + 1);
-            v.push(Move { rotary: None, kind: MoveKind::Rapid, from: m0.from, to: m0.from, feed: None, arc: None, axis: Some(axis) });
-            v.extend_from_slice(op.moves);
-            stock.simulate_rotary(&[SimOp { moves: &v, ..*op }], ax, pose_tol)
-        }
-        _ => stock.simulate_rotary(std::slice::from_ref(op), ax, pose_tol),
-    }
 }

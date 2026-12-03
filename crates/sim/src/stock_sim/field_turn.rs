@@ -45,11 +45,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::carry::LatticeTurn;
-use super::field::{SdfField, BRICK, BRICK3};
-use super::field_box::AnalyticBox;
+use super::field::{CutLayer, SdfField, BRICK, BRICK3};
+use super::field_box::{Analytic, AnalyticBox};
 use crate::geometry::{Point3, Triangle};
 
-/// One cut or band layer: brick key -> 512 cell values.
+/// The band layer: brick key -> 512 cell values.
 type Layer = HashMap<[i32; 3], Box<[f64; BRICK3]>>;
 
 /// The turn's signed permutation per NEW axis: which old axis it reads,
@@ -108,6 +108,11 @@ impl Axes {
     fn layer(&self, old: &Layer) -> Layer {
         old.iter().map(|(k, b)| (self.key(*k), self.brick(b))).collect()
     }
+
+    /// A cut layer, each brick a new allocation (the bake shares none).
+    fn cut_layer(&self, old: &CutLayer) -> CutLayer {
+        old.iter().map(|(k, b)| (self.key(*k), Arc::from(self.brick(b)))).collect()
+    }
 }
 
 impl SdfField {
@@ -122,12 +127,15 @@ impl SdfField {
         let flips = turn.flips();
         let mesh: Vec<Triangle> =
             self.mesh.iter().map(|t| Triangle::new(ax.point(t.a), ax.point(t.b), ax.point(t.c))).collect();
-        let analytic = self.analytic.map(|b| {
-            let (a, c) = (ax.point(b.lo), ax.point(b.hi));
-            AnalyticBox {
-                lo: Point3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
-                hi: Point3::new(a.x.max(c.x), a.y.max(c.y), a.z.max(c.z)),
+        let analytic = self.analytic.as_ref().map(|an| match an {
+            Analytic::Box(b) => {
+                let (a, c) = (ax.point(b.lo), ax.point(b.hi));
+                Analytic::Box(AnalyticBox {
+                    lo: Point3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
+                    hi: Point3::new(a.x.max(c.x), a.y.max(c.y), a.z.max(c.z)),
+                })
             }
+            Analytic::Prism(p) => Analytic::Prism(p.mapped(|q| ax.point(q))),
         });
         let (ups, downs) = if flips { (&self.cut_downs, &self.cut_ups) } else { (&self.cut_ups, &self.cut_downs) };
         let mut g = SdfField {
@@ -135,9 +143,9 @@ impl SdfField {
             cap: self.cap,
             mesh: Arc::new(mesh),
             bricks: Arc::new(ax.layer(&self.bricks)),
-            cuts: ax.layer(&self.cuts),
-            cut_ups: ax.layer(ups),
-            cut_downs: ax.layer(downs),
+            cuts: ax.cut_layer(&self.cuts),
+            cut_ups: ax.cut_layer(ups),
+            cut_downs: ax.cut_layer(downs),
             cost: self.cost.clone(),
             analytic,
             bounded_cuts: self.bounded_cuts,
@@ -172,7 +180,7 @@ mod tests {
         f
     }
 
-    fn same(a: &Layer, b: &Layer) -> bool {
+    fn same<B: std::ops::Deref<Target = [f64; BRICK3]>>(a: &HashMap<[i32; 3], B>, b: &HashMap<[i32; 3], B>) -> bool {
         a.len() == b.len()
             && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| v.iter().zip(w.iter()).all(|(x, y)| x.to_bits() == y.to_bits())))
     }

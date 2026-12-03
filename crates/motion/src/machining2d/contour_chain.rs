@@ -12,6 +12,7 @@ use crate::entry::Entry3D;
 use crate::geo2d::Point2;
 use crate::geometry::Point3;
 use crate::links::Link;
+use crate::path_picks::PickRole;
 use crate::plunge_law;
 
 use super::arcs::{fit_arcs_sided, lead_in, lead_out, push_segs, walk_tangent};
@@ -30,6 +31,9 @@ use super::face::GenError;
 /// reused. Between levels the tool lifts to clearance, or to the retract
 /// plane when that is the level link; a keep-down link has no area to be
 /// proved against here and lifts to the retract plane, named.
+/// A start pick must equal the endpoint selected by climb; it does not
+/// reverse or trim the run. Callers that offset a source run must prove
+/// its pick mapping or refuse the source pick before calling this function.
 ///
 /// Half the tool overhangs the run on either side; a verifier told about
 /// a surrounding region reads that as the wall it is, and says so.
@@ -43,16 +47,17 @@ pub fn contour_along_chain(
             "a centerline run needs at least two points".into(),
         ));
     }
-    if let Some(q) = p.links.approach.start_point {
-        // #1448: an open run starts at one of its ends; a picked start
-        // there is a later slice - refused by name, never ignored.
-        return Err(GenError::Invalid(format!(
-            "start point ({:.3}, {:.3}): an open chain starts at its end - a picked start is \
-             taken only on closed contours yet; clear the start point",
-            q.x, q.y
-        )));
+    if let Some(q) = p.picks.first(PickRole::Start).map(|k| k.xy) {
+        let start = if p.climb { pts[0] } else { pts[pts.len() - 1] };
+        if q != start {
+            return Err(GenError::Invalid(format!(
+                "start point ({:.3}, {:.3}): an open chain starts at the endpoint chosen by climb; \
+                 pick that exact endpoint or clear the start point",
+                q.x, q.y
+            )));
+        }
     }
-    if let Some(q) = p.links.approach.exit_point {
+    if let Some(q) = p.picks.first(PickRole::Exit).map(|k| k.xy) {
         // #1473: likewise an open run leaves at its other end.
         return Err(GenError::Invalid(format!(
             "exit point ({:.3}, {:.3}): an open chain leaves at its end - a picked exit is \
@@ -124,11 +129,7 @@ pub fn contour_along_chain(
         }
         let cur = b.at();
         b.push(MoveKind::Rapid, Point3::new(entry.x, entry.y, cur.z), None);
-        // The stock beside the run is not proved cleared: the one plunge
-        // law refuses a tool that is not centre-cutting by name.
-        let cc = p.links.approach.center_cutting;
-        plunge_law::guard(&mut b, cc, p.tool_diameter * 0.5, entry, z, p.entry_top(), "the dive at the lead-in");
-        b.push(MoveKind::Plunge, Point3::new(entry.x, entry.y, z), Some(p.plunge_feed));
+        plunge_open_chain(&mut b, p, entry, z);
         push_segs(&mut b, &lead, z, p.feed);
         push_segs(&mut b, &walk, z, p.feed);
         push_segs(&mut b, &out, z, p.feed);
@@ -145,4 +146,15 @@ pub fn contour_along_chain(
         return Err(GenError::Invalid("path left the finite horizon".into()));
     }
     Ok(path)
+}
+
+/// Feed down at the start of an open run or a protected piece of that run.
+pub(super) fn plunge_open_chain(b: &mut PathBuilder, p: &ContourParams, entry: Point2, z: f64) {
+    // The stock beside the run is not proved cleared: the one plunge
+    // law refuses a tool that is not centre-cutting by name.
+    let a = &p.links.approach;
+    let mat_top = p.entry_top();
+    plunge_law::guard(b, a.center_cutting, p.tool_diameter * 0.5, entry, z, mat_top, "the dive at the lead-in");
+    // Open runs in Auto feed from the lift plane.
+    super::axial_entry::plunge_contour(b, p, entry, z, p.plunge_feed);
 }

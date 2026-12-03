@@ -5,7 +5,8 @@
 //! no feed, an arc outside XY, G41/G42 left open at TORCH OFF, engaged on
 //! an arc or still pending, wear compensation - and what the engine refuses for any
 //! post (a torch with no header, an ON while lit, a torch never put
-//! out, a rapid while lit, a mill post handed torch records); and the
+//! out, a rapid while lit, a mill post handed torch records, a torch put
+//! out while a THC lock is still open - #4583); and the
 //! registry: offered for the 1300PL, never for a mill, and the mills'
 //! posts decline the 1300PL.
 //! Provenance: our own tests over our own fixtures; the refusals are
@@ -153,6 +154,20 @@ fn the_engine_refuses_a_torch_stream_that_cannot_mean_what_it_says() {
 }
 
 #[test]
+fn the_torch_never_goes_out_while_a_thc_lock_is_still_open() {
+    // #4583: a hand-edited stream opens a THC lock and puts the torch out
+    // with no THC ON. Both THC blocks are stated, so only the engine's
+    // torch law can refuse it - the THC lock never outlives its torch.
+    let opts = serde_json::json!({ "Units": "mm", "thcOffCode": "M64 P2", "thcOnCode": "M65 P2" });
+    let post = |cut: &str| engine::run_with(script(PLASMA), &pl1300(), &section("", HEAD, cut), &opts).expect("the engine runs; the post refuses");
+    let out = post(&format!("THC OFF\n{CUT}"));
+    assert!(out.warnings.iter().any(|m| m.contains("C0 goes out while THC OFF is still open - refused")), "{:?}", out.warnings);
+    // The closed lock posts clean, so the refusal names the open span only.
+    let out = post(&format!("THC OFF\n{CUT}THC ON\n"));
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+}
+
+#[test]
 fn a_pending_kerf_engage_never_outlives_its_torch_span() {
     // COMP LEFT read after the last lit straight move: no G1 carried
     // the G41.1, so it is refused by name at TORCH OFF - and dropped, so
@@ -187,17 +202,32 @@ fn a_small_hole_factor_out_of_range_names_the_factor_range() {
 fn the_mills_posts_decline_a_plasma_stream_and_the_1300pl() {
     let stream = read("crates/app/tests/golden/plasma_plate_with_holes.cl");
     for (n, cps) in camcraft_app::posting::shipped_posts().expect("the shipped posts read").iter().filter(|(n, _)| *n != PLASMA) {
+        assert!(!posting::post_serves(n, Kind::Plasma), "{n} must not serve a plasma table");
+        if *n == posting::agie::POST {
+            let error = engine::run(cps, &pl1300(), &stream).expect_err("the native dispatcher must refuse a single-file post");
+            assert!(
+                matches!(&error, camcraft_app::post::PostError::Script(message) if message.contains(
+                    "The Agie Wire EDM job requires the desktop or CLI One program post to a new job directory"
+                )),
+                "{n}: {error}"
+            );
+            continue;
+        }
         // #542: the sinker post refuses any machine not declared a
         // sinker by name (the app's serves door, #1232, refuses first).
+        if *n == "Heidenhain Klartext" {
+            let why = engine::run(cps, &pl1300(), &stream).expect_err("a Klartext controller is required");
+            assert!(why.to_string().contains("controller profile"), "{why}");
+            assert!(!posting::post_serves(n, Kind::Plasma));
+            continue;
+        }
         if posting::SINKER_POSTS.contains(n) {
             let w = warnings(cps, &pl1300(), &stream);
             assert!(w.iter().any(|m| m.contains("is not declared a sinker EDM")), "{n}: {w:?}");
-            assert!(!posting::post_serves(n, Kind::Plasma), "{n} must not serve a plasma table");
             continue;
         }
         let w = warnings(cps, &pl1300(), &stream);
         assert!(w.iter().any(|m| m.contains("does not define onTorchOn / onTorchOff")), "{n}: {w:?}");
-        assert!(!posting::post_serves(n, Kind::Plasma), "{n} must not serve a plasma table");
     }
 }
 

@@ -48,17 +48,15 @@ pub struct WcsPick {
 /// and walls alike, so forcing one mode would blind the rest. A paused
 /// draft of the same setup resumes with its picks kept (#664).
 pub fn arm(state: &mut State, setup: &str) {
-    crate::plane_pick::disarm(state);
-    crate::axis_pick::disarm(state);
-    state.points_pick = None; // #555: one draft collects at a time
-    state.cylinder_pick = None; // #771
-    state.origin_pick = None; // #771
+    state.wcs_ui.pick_circle = false;
+    state.wcs_ui.pick_anchor = false;
+    crate::pick_collectors::activate(state, crate::pick_collectors::Collector::Wcs);
     match state.wcs_pick.as_mut().filter(|d| d.setup == setup) {
         Some(d) => d.picking = true,
         None => state.wcs_pick =
             Some(WcsPick { setup: setup.to_owned(), role: Role::Z, picks: Vec::new(), picking: true }),
     }
-    state.status = format!("{setup}: pick faces, edges, corners or walls for the WCS - each takes the role set in the box");
+    state.status = format!("{setup}: pick faces, edges, corners or walls for the WCS - each fills the selected WCS row");
 }
 
 /// Stop collecting; the draft is dropped.

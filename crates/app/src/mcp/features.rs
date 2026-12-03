@@ -8,6 +8,9 @@
 //! Provenance: our own read-only view over `geometry::feature`'s topology
 //! (this repo's M1.5 / M13.4 design); no vendor material consulted.
 
+#[path = "features_sketch.rs"]
+mod features_sketch;
+
 use super::pick::{feature_id, req_model};
 use super::tools::req_str;
 use crate::geometry::feature::{self, FaceKind, Features, LoopKind};
@@ -30,6 +33,7 @@ const DEFAULT_LIMIT: usize = 500;
 const MAX_LIMIT: usize = 20_000;
 
 const KINDS: [&str; 4] = ["faces", "chains", "patches", "vertices"];
+const ALL_KINDS: [&str; 5] = ["faces", "chains", "patches", "vertices", "layers"];
 
 fn world_pt(loc: &Location, p: [f64; 3]) -> Point3 {
     transform_point(Point3::new(p[0], p[1], p[2]), loc.pos, loc.rot)
@@ -106,7 +110,7 @@ fn loop_view(lp: &feature::Loop, by_edge: &HashMap<(u32, u32), u64>, loc: &Locat
             None => complete = false,
         }
     }
-    let chains: Vec<String> = ids.into_iter().map(|id| feature_id(FeatureSel::Chain(id))).collect();
+    let chains: Vec<String> = ids.into_iter().map(|id| feature_id(&FeatureSel::Chain(id))).collect();
     json!({
         "kind": match lp.kind { LoopKind::Outer => "outer", LoopKind::Hole => "hole", LoopKind::Open => "open" },
         "vertices": n,
@@ -163,14 +167,14 @@ fn faces_view(
             };
             let verts = fa.loops.iter().flat_map(|l| l.verts.iter()).filter_map(|&v| f.verts.get(v as usize).copied());
             json!({
-                "id": feature_id(FeatureSel::Face(fa.id)),
-                "name": crate::pick::label_in_table(names, name, FeatureSel::Face(fa.id)),
+                "id": feature_id(&FeatureSel::Face(fa.id)),
+                "name": crate::pick::label_in_table(names, name, &FeatureSel::Face(fa.id)),
                 "normal": side["normal"],
                 "facing": side["facing"],
                 "outside_unknown": side["outside_unknown"],
                 "area": fnum(fa.area),
                 "bounds": bounds(loc, verts),
-                "patch": patch_of.get(&fa.id).map(|p| feature_id(FeatureSel::Patch(*p))),
+                "patch": patch_of.get(&fa.id).map(|p| feature_id(&FeatureSel::Patch(*p))),
                 "loops": fa.loops.iter().map(|l| loop_view(l, &by_edge, loc, f)).collect::<Vec<_>>(),
             })
         })
@@ -192,17 +196,26 @@ fn chains_view(
         .take(limit)
         .map(|c| {
             let pts = feature::chain_points(f, c);
+            let distance = |a: &[f64; 3], b: &[f64; 3]| {
+                let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            };
             let length: f64 = pts
                 .windows(2)
-                .map(|w| {
-                    let d = [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
-                    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-                })
+                .map(|w| distance(&w[0], &w[1]))
                 .filter(|l| l.is_finite())
-                .sum();
+                .sum::<f64>()
+                + if c.closed {
+                    pts.first().zip(pts.last()).map_or(0.0, |(first, last)| {
+                        let closing = distance(last, first);
+                        if closing.is_finite() { closing } else { 0.0 }
+                    })
+                } else {
+                    0.0
+                };
             json!({
-                "id": feature_id(FeatureSel::Chain(c.id)),
-                "name": crate::pick::label_in_table(names, name, FeatureSel::Chain(c.id)),
+                "id": feature_id(&FeatureSel::Chain(c.id)),
+                "name": crate::pick::label_in_table(names, name, &FeatureSel::Chain(c.id)),
                 "closed": c.closed,
                 "edges": c.edges.len(),
                 "length": fnum(length),
@@ -226,10 +239,10 @@ fn patches_view(
         .iter()
         .take(limit)
         .map(|p| {
-            let faces: Vec<String> = p.faces.iter().map(|id| feature_id(FeatureSel::Face(*id))).collect();
+            let faces: Vec<String> = p.faces.iter().map(|id| feature_id(&FeatureSel::Face(*id))).collect();
             json!({
-                "id": feature_id(FeatureSel::Patch(p.id)),
-                "name": crate::pick::label_in_table(names, name, FeatureSel::Patch(p.id)),
+                "id": feature_id(&FeatureSel::Patch(p.id)),
+                "name": crate::pick::label_in_table(names, name, &FeatureSel::Patch(p.id)),
                 "faces": faces,
             })
         })
@@ -249,8 +262,8 @@ fn vertices_view(
         .iter()
         .map(|p| {
             json!({
-                "id": feature_id(FeatureSel::Vertex(p.id)),
-                "name": crate::pick::label_in_table(names, name, FeatureSel::Vertex(p.id)),
+                "id": feature_id(&FeatureSel::Vertex(p.id)),
+                "name": crate::pick::label_in_table(names, name, &FeatureSel::Vertex(p.id)),
                 "at": pt(world_pt(loc, p.at)),
             })
         })
@@ -259,15 +272,15 @@ fn vertices_view(
     (all.into_iter().take(limit).collect(), total)
 }
 
-fn wanted_kinds(a: &Map<String, Value>) -> Result<Vec<&'static str>, String> {
+fn wanted_kinds(a: &Map<String, Value>, default: &[&'static str]) -> Result<Vec<&'static str>, String> {
     match a.get("kinds") {
-        None | Some(Value::Null) => Ok(KINDS.to_vec()),
+        None | Some(Value::Null) => Ok(default.to_vec()),
         Some(Value::Array(items)) => items
             .iter()
             .map(|v| {
                 v.as_str()
-                    .and_then(|s| KINDS.iter().find(|k| **k == s).copied())
-                    .ok_or_else(|| format!("\"kinds\" entries are {}; got {v}", KINDS.join(", ")))
+                    .and_then(|s| ALL_KINDS.iter().find(|k| **k == s).copied())
+                    .ok_or_else(|| format!("\"kinds\" entries are {}; got {v}", ALL_KINDS.join(", ")))
             })
             .collect(),
         Some(other) => Err(format!("\"kinds\" must be an array, got {other}")),
@@ -287,16 +300,24 @@ fn limit_of(a: &Map<String, Value>) -> Result<usize, String> {
 
 pub(super) fn list_features(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     let name = req_str(a, "model")?;
-    let kinds = wanted_kinds(a)?;
-    let limit = limit_of(a)?;
+    let w = &env.world;
+    if let Some((e, sketch)) = crate::sketch::find(w, name) {
+        return features_sketch::list_features(env, name, e, sketch, a);
+    }
+    let kinds = wanted_kinds(a, &KINDS)?;
+    // #1944: compact rows, and a chat-sized page unless `limit` says otherwise.
+    let compact = super::compact::flag(a, "compact")?;
+    let limit = match a.get("limit") {
+        None | Some(Value::Null) if compact => super::compact::COMPACT_LIMIT,
+        _ => limit_of(a)?,
+    };
     // #561: a fixture's faces are pickable too - `locate_part` mates them.
-    let e = match model::find_by_name(&env.world, name) {
-        Some(e) if model::is_fixture(&env.world, &e) => e,
+    let e = match model::find_by_name(w, name) {
+        Some(e) if model::is_fixture(w, &e) => e,
         // #2173: so is a stock's - `locate_part` with body "stock" mates them.
-        Some(e) if model::is_stock(&env.world, &e) => e,
+        Some(e) if model::is_stock(w, &e) => e,
         _ => req_model(env, name)?,
     };
-    let w = &env.world;
     let tris = model::facets_of(w, &e).ok_or_else(|| format!("'{name}' has no geometry to pick from"))?;
     let g = feature_graph_shared(&tris);
     let names = crate::pick::feature_names_of(w, &e);
@@ -304,17 +325,25 @@ pub(super) fn list_features(env: &mut Env, a: &Map<String, Value>) -> Result<Val
     let loc = model::transform_of(w, &e).unwrap_or_default();
     let mut out = json!({ "model": name, "frame": "world", "truncated": false });
     let mut truncated = false;
+    // #3915: SolidCraft names on the face and patch rows of a `.sc` model.
+    let source = super::source_names::Listing::of(w, &e, &kinds);
     for k in kinds {
         let (rows, total) = match k {
             "faces" => faces_view(w, name, names.as_deref(), &g, &loc, limit),
             "chains" => chains_view(name, names.as_deref(), &g, &loc, limit),
             "patches" => patches_view(name, names.as_deref(), f, limit),
-            _ => vertices_view(name, names.as_deref(), &g, &loc, limit),
+            "vertices" => vertices_view(name, names.as_deref(), &g, &loc, limit),
+            _ => (Vec::new(), 0),
         };
         truncated |= rows.len() < total;
+        let rows = if compact { super::compact::compact_rows(k, rows) } else { rows };
+        let rows = source.annotate(k, rows);
         out[k] = Value::Array(rows);
         out[format!("{k}_total")] = json!(total);
     }
     out["truncated"] = json!(truncated);
+    if compact {
+        out["compact"] = json!(true);
+    }
     Ok(out)
 }

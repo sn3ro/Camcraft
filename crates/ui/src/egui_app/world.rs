@@ -22,21 +22,28 @@
 //! refuse to draw is a plane this shell does not draw either.
 //! Provenance: our own code, mirrored from app.rs.
 
+use std::sync::Arc;
+
 use camcraft_app::commands::ImportModel;
-use camcraft_app::geometry::{Point3, cube, feature, transform_point};
+use camcraft_app::geometry::{Point3, Triangle, cube, feature};
 use camcraft_app::machining2d::{Lead, Side};
 use camcraft_app::model;
 use camcraft_app::operation::{FeatureSel, GeoSel, Height, HeightReference, OpParams, SrcRef};
 use camcraft_app::tools::{Tool, catalog};
 
 use crate::interact::ftoz;
+use crate::shade_cache::ModelSrc;
 use crate::state::{CommandKind, State, UiTarget};
 use crate::viewport::GpuPart;
+
+use super::world_verts::model_src;
 
 /// The shell's whole scene for one frame: what `View3D::set_document` and
 /// `set_overlay` take.
 pub struct Scene {
     pub parts: Vec<GpuPart>,
+    /// The cached shade data of the parts (#2834), for `View3D::set_shade`.
+    pub shade: crate::shade_pass::Shade,
     pub overlay: Vec<[f32; 6]>,
 }
 
@@ -67,6 +74,8 @@ impl Scene {
                 eat(u64::from(f.to_bits()));
             }
         }
+        // #2834: the shade buffers are uploaded with the parts.
+        self.shade.digest(&mut eat);
         eat(!0);
         eat(self.overlay.len() as u64);
         for e in &self.overlay {
@@ -165,8 +174,10 @@ fn contour_params() -> OpParams {
         tab_height: 1.0,
         entry: camcraft_app::machining3d::Entry3D::Plunge,
         helix_radius: 1.0,
-        blend_turns: false,
+        blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
+        chain_overrides: Vec::new(),
+        picks: Default::default(),
     }
 }
 
@@ -177,52 +188,53 @@ fn contour_params() -> OpParams {
 #[must_use]
 pub fn collect(state: &State) -> Scene {
     // #2235: one region build per operation for the whole scene.
-    crate::frame_memo::scene_scope(|| Scene { parts: collect_parts(state), overlay: collect_overlay(state) })
+    crate::frame_memo::scene_scope(|| {
+        let (parts, bodies) = collect_parts(state);
+        let shade = crate::shade_cache::collect(state, &parts, &bodies);
+        Scene { parts, shade, overlay: collect_overlay(state) }
+    })
 }
 
 // ---------------------------------------------------------------- parts
 
-fn world_verts(state: &State, entity: &flecs_ecs::prelude::Entity) -> Vec<[f32; 3]> {
-    world_verts_by(state, entity, [0.0; 3])
-}
-
-/// [`world_verts`] slid by `by` (shown frame) - the handle drag's preview
-/// (#1198 b): display only, the world is untouched until the release.
-fn world_verts_by(state: &State, entity: &flecs_ecs::prelude::Entity, by: [f64; 3]) -> Vec<[f32; 3]> {
-    let tris = model::facets_of(&state.world, entity).unwrap_or_default();
-    // #326: the part where the active setup holds it.
-    let mut loc = camcraft_app::setup_align::view_pose(&state.world, entity).unwrap_or_default();
-    loc.pos = Point3::new(loc.pos.x + by[0], loc.pos.y + by[1], loc.pos.z + by[2]);
-    // #2047: a ring drag's preview turns the shown pose about the centre.
-    if state.body_turn.is_some()
-        && let Some(turn) = model::name_of(&state.world, entity).and_then(|n| crate::turn_drag::preview_turn(state, &n))
-    {
-        loc = camcraft_app::setup_align::compose(turn, loc);
-    }
-    let mut verts = Vec::with_capacity(tris.len() * 3);
-    for t in tris.iter() {
-        for p in [t.a, t.b, t.c] {
-            let p = transform_point(p, loc.pos, loc.rot);
-            verts.push([ftoz(p.x), ftoz(p.y), ftoz(p.z)]);
-        }
-    }
-    verts
-}
-
 /// Models (minus browser-eye-hidden), then the stock solid, then the
 /// translucent cut-region fills - `App::collect_parts`'s exact law, fills
 /// included so the region reads as an area, not only an outline.
-fn collect_parts(state: &State) -> Vec<GpuPart> {
+/// With the parts: the source of each drawn model body, in part order.
+fn collect_parts(state: &State) -> (Vec<GpuPart>, Vec<ModelSrc>) {
     // #339 slice 4: the fixtures the selected op's warnings strike are
     // tinted (display only - the classes ride the vertex, nothing else).
     let models = crate::frame_cost::span("scene/parts.models");
     let struck = state.fixture_highlight();
+    // #4266: the playhead's work turn - ONE display transform for every
+    // work-side scene element (`crate::work_turn::play_view`). The
+    // membership rule (`work_turn::turns_with_work`) keeps fixed steel
+    // in the machine frame: only the part, the stock and the steel
+    // that TURNS with the work ride it, the same split
+    // `fixture::workholding_for` judges; the tool below opts out (it
+    // poses itself, upright).
+    let work_view = crate::work_turn::play_view(state);
+    let mut bodies = Vec::new();
     let mut parts: Vec<GpuPart> = model::model_entities(&state.world)
         .into_iter()
         .filter(|(name, _)| !state.hidden_models.iter().any(|h| h == name) && !state.fixture_hidden_by_setup(name))
         .map(|(name, entity)| {
             let by = crate::move_drag::preview_offset(state, &name).unwrap_or([0.0; 3]);
-            let verts = world_verts_by(state, &entity, by);
+            let src = model_src(state, &entity, by);
+            let view =
+                if crate::work_turn::turns_with_work(state, &entity) { work_view.as_ref() } else { None };
+            let (verts, body) = match src {
+                Some(s) => {
+                    let turned = turned_cached(state, &s.verts, view);
+                    // The shadow and the occlusion read the body's
+                    // source: the shadow mesh is built from the TURNED
+                    // vertices (one display frame), the occlusion from
+                    // the facets (turn-invariant, same vertex order).
+                    (turned.as_ref().clone(), Some(ModelSrc { view: view_bits(view), verts: turned, ..s }))
+                }
+                None => (Vec::new(), None),
+            };
+            bodies.extend(body);
             let classes =
                 if struck.contains(&name) { vec![crate::viewport::STRUCK_CLASS; verts.len()] } else { Vec::new() };
             GpuPart { verts, selected: model::is_selected(&state.world, &entity), stock: false, fill: false, classes }
@@ -240,7 +252,7 @@ fn collect_parts(state: &State) -> Vec<GpuPart> {
             // `machined::vertex_classes`; plain material until judged), and
             // the GPU eye, when it traces, still paints over the slot.
             (_, Some(mesh)) => parts.push(GpuPart {
-                verts: mesh.iter().flat_map(|t| [t.a, t.b, t.c].map(|p| [ftoz(p.x), ftoz(p.y), ftoz(p.z)])).collect(),
+                verts: turned_tris(state, &mesh, Some((Arc::as_ptr(&mesh) as u64, mesh.len())), work_view.as_ref()),
                 selected: false,
                 stock: true,
                 fill: false,
@@ -250,12 +262,12 @@ fn collect_parts(state: &State) -> Vec<GpuPart> {
             // it IS the stock's surface after the program, judged - same
             // blend law, and the solid it replaces would only veil it.
             (Some(ps), None) => parts.push(GpuPart {
-                verts: ps
-                    .surface
-                    .verts
-                    .iter()
-                    .map(|p| [ftoz(p.x), ftoz(p.y), ftoz(p.z)])
-                    .collect(),
+                verts: turned_points(
+                    state,
+                    &ps.surface.verts,
+                    Some((ps.surface.verts.as_ptr() as u64, ps.surface.verts.len())),
+                    work_view.as_ref(),
+                ),
                 selected: false,
                 stock: true,
                 fill: false,
@@ -272,8 +284,17 @@ fn collect_parts(state: &State) -> Vec<GpuPart> {
                 if let Some(entity) = model::find_by_name(&state.world, &stock_name)
                     && model::is_stock(&state.world, &entity)
                 {
+                    // The stock IS the operation's source material: it
+                    // turns with the work. Its cached world vertices are
+                    // the turn cache's source, so a still frame copies
+                    // them and computes nothing again.
+                    let src = model_src(state, &entity, [0.0; 3]);
+                    let verts = match &src {
+                        Some(s) => turned_cached(state, &s.verts, work_view.as_ref()).as_ref().clone(),
+                        None => Vec::new(),
+                    };
                     parts.push(GpuPart {
-                        verts: world_verts(state, &entity),
+                        verts,
                         selected: model::is_selected(&state.world, &entity),
                         stock: true,
                         fill: false,
@@ -288,24 +309,24 @@ fn collect_parts(state: &State) -> Vec<GpuPart> {
     // page is open - a stock-slot part painted teal (`INCOMING_CLASS`),
     // apart from the setup's own Stock node.
     if let Some(mesh) = crate::incoming_view::mesh(state) {
-        let verts: Vec<[f32; 3]> =
-            mesh.iter().flat_map(|t| [t.a, t.b, t.c].map(|p| [ftoz(p.x), ftoz(p.y), ftoz(p.z)])).collect();
+        let id = (mesh.as_ptr() as u64, mesh.len());
+        let verts = turned_tris(state, mesh, Some(id), work_view.as_ref());
         let classes = vec![crate::incoming_view::INCOMING_CLASS; verts.len()];
         parts.push(GpuPart { verts, selected: false, stock: true, fill: false, classes });
     }
     let fills = crate::frame_cost::span("scene/parts.region_fills");
-    for (z, region) in crate::interact::shown_regions(state) {
+    for (z, region, fill_id) in crate::interact::shown_regions(state) {
         let Some(region) = region else { continue };
         let Ok(tris) = crate::frame_cost::time("scene/parts.region_fills.triangulate", || region.triangles()) else { continue };
         if tris.is_empty() {
             continue;
         }
-        let mut verts = Vec::with_capacity(tris.len() * 3);
-        for t in &tris {
-            for p in t {
-                verts.push([ftoz(p.x), ftoz(p.y), ftoz(z)]);
-            }
-        }
+        // #4266: the fill rides the work turn, cached under its kept
+        // region's own id (frame_memo's, the input itself - a still
+        // frame computes nothing again). An unkept region (its stamp
+        // cannot resolve) is rebuilt every frame like the region itself.
+        let id = fill_id.map(|i| (i, tris.len()));
+        let verts = turned_flat(state, &tris, z, id, work_view.as_ref());
         parts.push(GpuPart { verts, selected: false, stock: false, fill: true, classes: Vec::new() });
     }
     drop(fills);
@@ -314,10 +335,11 @@ fn collect_parts(state: &State) -> Vec<GpuPart> {
     let _preview = crate::frame_cost::span("scene/parts.boundary_preview");
     // #2246: the triangles were made with the preview; a frame reads them.
     if let Some((z, tris)) = crate::boundary_viz::preview_fill(state) {
-        let verts = tris.iter().flat_map(|t| t.iter().map(|p| [ftoz(p.x), ftoz(p.y), ftoz(z)])).collect();
+        let id = (tris.as_ptr() as u64, tris.len());
+        let verts = turned_flat(state, tris, z, Some(id), work_view.as_ref());
         parts.push(GpuPart { verts, selected: false, stock: false, fill: true, classes: Vec::new() });
     }
-    parts
+    (parts, bodies)
 }
 
 /// #371, #743: the running tool at the playhead as a revolved body -
@@ -337,16 +359,26 @@ pub(crate) fn sim_tool_tris(state: &State) -> Option<Vec<camcraft_app::geometry:
     // A poisoned lock only means a draw panicked mid-update: the cache
     // is display data, rebuilt from the world, so it is safe to reuse.
     let mut cache = state.sim_tool_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some((op, tip, axis)) = sim_tool_pose(state) else {
+    let Some((op, tip, axis, work)) = sim_tool_pose(state) else {
         cache.clear();
         return None;
     };
+    // #4266: on a work-turning rotary the machine turns the WORK about
+    // its axis line and the spindle stays vertical - the pose is read
+    // in the machine frame, the same turn the gate's posed-steel laws
+    // judge with. A pose the rotary cannot stand upright (or no line
+    // carried) keeps today's tip-relative draw - the fallback, never a
+    // guessed picture.
+    let (tip, axis) = work.and_then(|w| camcraft_app::sim_machine_view::posed_tool(tip, axis, &w)).unwrap_or((tip, axis));
     cache.posed(&state.world, op, tip, axis)
 }
 
 /// The operation at the playhead with its tool tip and axis, when the
-/// transport is up on this document's timeline.
-fn sim_tool_pose(state: &State) -> Option<(&str, [f64; 3], [f64; 3])> {
+/// transport is up on this document's timeline; the work-turn line the
+/// frame carries (`sim::Frame::work`), if any.
+type ToolPose<'a> = Option<(&'a str, [f64; 3], [f64; 3], Option<camcraft_app::sim::WorkTurn>)>;
+
+fn sim_tool_pose(state: &State) -> ToolPose<'_> {
     let sim = state.sim?;
     let (version, sc) = state.sim_script_cache.as_ref()?;
     if *version != state.doc_version || sc.is_empty() {
@@ -354,7 +386,127 @@ fn sim_tool_pose(state: &State) -> Option<(&str, [f64; 3], [f64; 3])> {
     }
     let f = sc.at(sim.t);
     let op = sc.ops.get(f.op?)?;
-    Some((op.as_str(), [f.pos.x, f.pos.y, f.pos.z], f.axis))
+    Some((op.as_str(), [f.pos.x, f.pos.y, f.pos.z], f.axis, f.work))
+}
+
+/// The work-side vertices under the playhead's turn, cached by their
+/// actual inputs (the "Frame cost" law): the source's allocation
+/// (`src`'s Arc), its length, its ends and the turn's bits. `view:
+/// None` (no playhead turn, or fixed steel) passes the cached source
+/// through untouched.
+fn turned_cached(
+    state: &State,
+    src: &Arc<Vec<[f32; 3]>>,
+    view: Option<&crate::work_turn::TurnView>,
+) -> Arc<Vec<[f32; 3]>> {
+    let Some(v) = view else { return Arc::clone(src) };
+    // #4266 item 3 (the "Frame cost" law): the turn's vertices are an
+    // answer keyed on its actual inputs - the source's allocation, its
+    // length, its ends' bit patterns and the turn's bits - built once
+    // and read on every other frame, a paused playhead included. No
+    // document counter is part of the key.
+    let probe = crate::frame_cache::probe3(
+        src.first().copied().unwrap_or_default(),
+        src.last().copied().unwrap_or_default(),
+    );
+    let view = *v;
+    state.frame_cache.turned_verts.turned(
+        Arc::as_ptr(src) as u64,
+        src.len(),
+        view.bits,
+        probe,
+        || {
+            let mut verts = src.as_ref().clone();
+            crate::work_turn::turn_verts(&mut verts, Some(&view));
+            verts
+        },
+    )
+}
+
+/// The vertices of a facet list (stock meshes, the incoming preview)
+/// under the turn, converted and turned in one cached answer. `src`
+/// names the facets' allocation; `None` (or no turn) rebuilds each
+/// frame as before.
+fn turned_tris(
+    state: &State,
+    tris: &[Triangle],
+    src: Option<(u64, usize)>,
+    view: Option<&crate::work_turn::TurnView>,
+) -> Vec<[f32; 3]> {
+    let build = || {
+        let mut verts: Vec<[f32; 3]> =
+            tris.iter().flat_map(|t| [t.a, t.b, t.c].map(|p| [ftoz(p.x), ftoz(p.y), ftoz(p.z)])).collect();
+        crate::work_turn::turn_verts(&mut verts, view);
+        verts
+    };
+    match (view, src) {
+        (Some(v), Some((ptr, len))) => {
+            let probe = crate::frame_cache::probe3(
+                tris.first().map(|t| [ftoz(t.a.x), ftoz(t.a.y), ftoz(t.a.z)]).unwrap_or_default(),
+                tris.last().map(|t| [ftoz(t.c.x), ftoz(t.c.y), ftoz(t.c.z)]).unwrap_or_default(),
+            );
+            state.frame_cache.turned_verts.turned(ptr, len, v.bits, probe, build).as_ref().clone()
+        }
+        _ => build(),
+    }
+}
+
+/// The vertices of a point list (the Deviate sheet) under the turn.
+fn turned_points(
+    state: &State,
+    pts: &[Point3],
+    src: Option<(u64, usize)>,
+    view: Option<&crate::work_turn::TurnView>,
+) -> Vec<[f32; 3]> {
+    let build = || {
+        let mut verts: Vec<[f32; 3]> = pts.iter().map(|p| [ftoz(p.x), ftoz(p.y), ftoz(p.z)]).collect();
+        crate::work_turn::turn_verts(&mut verts, view);
+        verts
+    };
+    match (view, src) {
+        (Some(v), Some((ptr, len))) => {
+            let probe = crate::frame_cache::probe3(
+                pts.first().map(|p| [ftoz(p.x), ftoz(p.y), ftoz(p.z)]).unwrap_or_default(),
+                pts.last().map(|p| [ftoz(p.x), ftoz(p.y), ftoz(p.z)]).unwrap_or_default(),
+            );
+            state.frame_cache.turned_verts.turned(ptr, len, v.bits, probe, build).as_ref().clone()
+        }
+        _ => build(),
+    }
+}
+
+/// A triangulated plane (a region or boundary fill at plane height `z`)
+/// turned with the work. `id` is the plane's kept identity (frame_memo's
+/// fill id, or the preview slice's allocation); a cached answer is built
+/// once and read on every other frame.
+fn turned_flat(
+    state: &State,
+    tris: &[[camcraft_app::geo2d::Point2; 3]],
+    z: f64,
+    id: Option<(u64, usize)>,
+    view: Option<&crate::work_turn::TurnView>,
+) -> Vec<[f32; 3]> {
+    let build = || {
+        let mut verts: Vec<[f32; 3]> =
+            tris.iter().flat_map(|t| t.iter().map(|p| [ftoz(p.x), ftoz(p.y), ftoz(z)])).collect();
+        crate::work_turn::turn_verts(&mut verts, view);
+        verts
+    };
+    match (view, id) {
+        (Some(v), Some((src, len))) => {
+            let probe = crate::frame_cache::probe3(
+                tris.first().map(|t| [ftoz(t[0].x), ftoz(t[0].y), ftoz(z)]).unwrap_or_default(),
+                tris.last().map(|t| [ftoz(t[2].x), ftoz(t[2].y), ftoz(z)]).unwrap_or_default(),
+            );
+            state.frame_cache.turned_verts.turned(src, len, v.bits, probe, build).as_ref().clone()
+        }
+        _ => build(),
+    }
+}
+
+/// The turn's bit pattern as the caches key it (`NO_TURN` when none).
+fn view_bits(view: Option<&crate::work_turn::TurnView>) -> crate::frame_cache::TurnBits {
+    view.map(|v| v.bits).unwrap_or(crate::work_turn::NO_TURN)
 }
 
 /// [`sim_tool_tris`] as a model part (depth-tested, shaded).

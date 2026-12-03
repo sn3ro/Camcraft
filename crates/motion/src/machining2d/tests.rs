@@ -142,8 +142,9 @@ fn contour_side(side: Side) -> ContourParams {
         tab_height: 0.0,
         entry: crate::entry::Entry3D::Plunge,
         helix_radius: 1.0,
-        blend_turns: false,
+        blend_turns: false, blend_radius: None,
         links: crate::links::Links::PLANAR,
+        picks: crate::path_picks::PathPicks::default(),
     }
 }
 
@@ -277,6 +278,7 @@ fn bore_params(holes: Vec<BoreHole>, dia: f64) -> BoreParams {
         tolerance: 0.01,
         entry: crate::entry::Entry3D::Plunge,
         helix_radius: 0.0,
+        strategy: Default::default(),
     }
 }
 

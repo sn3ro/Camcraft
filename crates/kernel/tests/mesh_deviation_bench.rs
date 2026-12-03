@@ -1,23 +1,23 @@
 //! The machining-mesh deviation bench (M12.1, #940), kernel release lane:
 //! every STEP fixture under testdata/models meshed for machining at the
 //! app's chord caps (0.005 mm, #689; 0.01 mm, the metre file's floor in
-//! #864), with its triangle count, time and measured deviation, beside
-//! truck's mesh of the same file at the app's own target. The verdicts are
-//! pinned; the numbers are printed for the decision file.
+//! #864), with its triangle count, time and measured deviation. The
+//! verdicts are pinned; the numbers are printed for the decision file.
+//! (#2790: the printed-only column of truck's mesh left with truck-stepio;
+//! it was never asserted.)
 //!
-//! Both meshes are also judged by one common, mesher-blind measure: each
+//! The mesh is also judged by one common, mesher-blind measure: each
 //! triangle's 15 sample points against the NEAREST untrimmed analytic
 //! surface of the record's faces (a lower bound of the distance to the
 //! true face; "n/a" where the record has a spline or revolved face).
-//! Provenance: our own bench design; fixtures are the repo's own; truck's
-//! calls are the app's (crates/app/src/geometry/import/step.rs).
+//! Provenance: our own bench design; fixtures are the repo's own.
 //!
 //! Gate map (M12.1): covers camcraft_kernel::machining_mesh (heavy lane).
 
 mod step_util;
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use camcraft_kernel::P3;
 use camcraft_kernel::machining_mesh::machining_mesh;
@@ -26,9 +26,7 @@ use camcraft_kernel::solidcore_impl::SolidcoreKernel;
 use camcraft_kernel::solidcore_step::read_step;
 use solidcore::kernel::CancelToken;
 use solidcore_record::brep;
-use step_util::{CASE_TIMEOUT, TRUCK_MIN_TOL, bounded_cancel};
-use truck_meshalgo::prelude::*;
-use truck_stepio::r#in::Table;
+use step_util::{CASE_TIMEOUT, bounded_cancel};
 
 const TOLS: [f64; 2] = [0.005, 0.01];
 
@@ -88,64 +86,21 @@ fn nearest_analytic(records: &[&brep::Brep], pos: &[P3], tris: &[[usize; 3]]) ->
     Some(worst)
 }
 
-/// truck's mesh of the file at the app's target for chord cap `cap` mm,
-/// scaled to mm: (positions, triangles, chord used in mm).
-/// A triangle soup and the chord it was made at (mm).
-type Soup = (Vec<P3>, Vec<[usize; 3]>, f64);
-
-fn truck_soup(bytes: &[u8], k: f64, cap: f64) -> Result<Soup, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8".to_string())?;
-    let ex = ruststep::parser::parse(text).map_err(|e| format!("syntax: {e}"))?;
-    let table = Table::from_data_section(ex.data.first().ok_or("no DATA")?);
-    let mut ids: Vec<&u64> = table.shell.keys().collect();
-    ids.sort_unstable();
-    let (mut pos, mut tris, mut chord) = (Vec::new(), Vec::new(), 0.0_f64);
-    for id in ids {
-        let Some(shell) = table.shell.get(id) else {
-            continue;
-        };
-        let cs = table
-            .to_compressed_shell(shell)
-            .map_err(|e| e.to_string())?;
-        let extent = cs
-            .vertices
-            .iter()
-            .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
-            .fold(0.0_f64, f64::max);
-        let tol = (extent * 1e-3).min(cap / k).max(TRUCK_MIN_TOL);
-        chord = chord.max(tol * k);
-        let m = cs.robust_triangulation(tol).to_polygon();
-        let base = pos.len();
-        pos.extend(m.positions().iter().map(|p| [p.x * k, p.y * k, p.z * k]));
-        for f in m.face_iter() {
-            let Some(a) = f.first() else { continue };
-            for w in f.get(1..).unwrap_or_default().windows(2) {
-                if let [b, c] = w {
-                    tris.push([base + a.pos, base + b.pos, base + c.pos]);
-                }
-            }
-        }
-    }
-    if tris.is_empty() {
-        return Err("no triangles".into());
-    }
-    Ok((pos, tris, chord))
-}
-
 fn fmt(d: Option<f64>) -> String {
     d.map_or("n/a".into(), |d| format!("{d:.2e}"))
 }
 
 #[test]
-#[ignore = "kernel release lane: meshes every STEP fixture twice per tolerance (cargo test --release -p camcraft-kernel -- --ignored)"]
+#[ignore = "kernel release lane: meshes every STEP fixture at each tolerance (cargo test --release -p camcraft-kernel -- --ignored)"]
 fn machining_mesh_deviation_bench() {
     let mut observed = Vec::new();
-    for &(file, unit, _) in ROWS {
+    // The unit column is the file's own (read_step scales to mm); it stays
+    // as the record of each fixture's unit.
+    for &(file, _unit, _) in ROWS {
         let bytes = std::fs::read(models().join(file)).unwrap_or_default();
         assert!(!bytes.is_empty(), "{file}: fixture missing");
-        let b = bytes.clone();
         let read = bounded_cancel(file, CASE_TIMEOUT, move |stop| {
-            read_step(&mut SolidcoreKernel::default(), &b, stop)
+            read_step(&mut SolidcoreKernel::default(), &bytes, stop)
         });
         let solids = read.map(|r| r.solids).unwrap_or_default();
         let mut verdicts = [String::new(), String::new()];
@@ -180,19 +135,8 @@ fn machining_mesh_deviation_bench() {
                 }
             }
             let t_sc = t0.elapsed();
-            let t0 = Instant::now();
-            let truck = truck_soup(&bytes, unit, tol);
-            let t_tr = t0.elapsed();
-            let truck_line = match &truck {
-                Ok((p, t, chord)) => format!(
-                    "truck: tris={} chord={chord:.4} common={} ({t_tr:.1?})",
-                    t.len(),
-                    fmt(nearest_analytic(&records, p, t))
-                ),
-                Err(e) => format!("truck: {e}"),
-            };
             println!(
-                "{file} @ {tol} mm: sc-tess tris={tris} judged={gate:.2e} parametric={par:.2e} analytic={ana:.2e} common={} ({t_sc:.1?}) | {truck_line} | {verdict}",
+                "{file} @ {tol} mm: sc-tess tris={tris} judged={gate:.2e} parametric={par:.2e} analytic={ana:.2e} common={} ({t_sc:.1?}) | {verdict}",
                 fmt(mine)
             );
             if verdict == "within" {
@@ -210,4 +154,73 @@ fn machining_mesh_deviation_bench() {
         observed, pinned,
         "machining-mesh verdicts changed - re-triage"
     );
+}
+
+/// The #4200 repro: the reporter's 3.7 MB twisted rotor, read and meshed,
+/// with the kernel's stage timings printed (the bench sets its own
+/// `tracing` filter to `camcraft_kernel=debug`, where the stage events
+/// live). The row is profile only: no verdict is pinned, because the
+/// rotor is not in the repository. The path comes from
+/// `CAMCRAFT_ROTOR_STEP`; without it the row prints that it skipped and
+/// passes, so CI without it stays green.
+#[test]
+#[ignore = "kernel release lane: #4200 profile, the reporter's rotor (set CAMCRAFT_ROTOR_STEP; cargo test --release -p camcraft-kernel -- --ignored)"]
+fn rotor_step_profile_bench() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("camcraft_kernel=debug")),
+        )
+        .with_test_writer()
+        .try_init();
+    let Ok(path) = std::env::var("CAMCRAFT_ROTOR_STEP") else {
+        println!("rotor: skipped (set CAMCRAFT_ROTOR_STEP)");
+        return;
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(_) => {
+            println!("rotor: skipped (no repro file at {path}; set CAMCRAFT_ROTOR_STEP)");
+            return;
+        }
+    };
+    println!("rotor: {} bytes from {path}", bytes.len());
+    let t = Instant::now();
+    let read = bounded_cancel("rotor read", Duration::from_secs(600), move |stop| {
+        read_step(&mut SolidcoreKernel::default(), &bytes, stop)
+    });
+    println!("rotor: read_step in {t:.1?}");
+    let solids = match read {
+        Ok(r) => {
+            for n in &r.notes {
+                println!("  note: {n}");
+            }
+            r.solids
+        }
+        Err(e) => {
+            println!("rotor: read refused after {t:.1?}: {e}");
+            return;
+        }
+    };
+    for s in &solids {
+        println!(
+            "rotor: solid #{} '{}' read, faces={}",
+            s.item,
+            s.name,
+            s.record.faces.len()
+        );
+        for tol in TOLS {
+            let t0 = Instant::now();
+            match machining_mesh(s, tol, &CancelToken::new()) {
+                Ok(m) => {
+                    let d = &m.report.deviation;
+                    println!(
+                        "rotor: solid #{} @ {tol} mm: tris={} judged={:.2e} parametric={:.2e} analytic={:.2e} ({t0:.1?})",
+                        s.item, m.triangles.len(), d.gated, d.parametric, d.analytic
+                    );
+                }
+                Err(e) => println!("rotor: solid #{} @ {tol} mm: refused after {t0:.1?}: {e}", s.item),
+            }
+        }
+    }
 }

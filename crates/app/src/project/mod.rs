@@ -1,4 +1,4 @@
-//! Project save/load: `.camproj`, JSON, version 69 (see `PROJECT_VERSION`).
+//! Project save/load for the `.camproj` JSON format. See [`PROJECT_VERSION`].
 //!
 //! Serialization goes through plain DTO structs (deliberately not flecs
 //! reflection): the file format is our public persistence contract and must
@@ -111,14 +111,34 @@ mod file;
 pub use file::*;
 mod params;
 pub use params::*;
+mod pass_start_dto;
+pub use pass_start_dto::PassStartDto;
+mod path_picks_dto;
+pub use path_picks_dto::{migrate_legacy_patch, PathPickDto, PathPicksDto};
 mod entity;
+// #2463: a linked model's source file and its digest.
+mod source_dto;
+pub use source_dto::SourceDto;
+// #3915: a `.sc` model's source face record (no version step).
+mod source_faces_dto;
+// #1339: who vouched for a mesh of unknown fidelity.
+mod vouch_dto;
+pub use vouch_dto::VouchDto;
 mod vise_dto;
 mod fixture_keys;
 mod plate_dto;
 mod modvise_dto;
 pub use vise_dto::ViseDto;
 mod thread_dto;
+// #3469: the part-off's kept piece and back stock.
+mod part_kerf_dto;
+pub use part_kerf_dto::PartKeptDto;
 mod break_dto;
+mod unreachable_dto;
+use unreachable_dto::UnreachableDto;
+// #1890: the Deburr break sizing's file words and the v75 chord step.
+mod deburr_break_dto;
+use deburr_break_dto::{break_dto, break_of, default_break_depth, default_passes, BreakModeDto, BreakProfileDto};
 pub use break_dto::EdgeBreakDto;
 // #416: the threading infeed plan's file mirror.
 mod thread_infeed_dto;
@@ -132,10 +152,18 @@ mod probe_dto;
 pub use probe_dto::*;
 // #670: the plasma profile's file mirror and its path record.
 mod plasma_dto;
+mod plasma_leads_dto;
+mod plasma_rules_dto;
 // #890: a tool's cutting data per workpiece material.
 mod cutting_rows_dto;
 pub use cutting_rows_dto::{CuttingRowDto, MaterialWord, StockMaterialWord};
 pub use plasma_dto::*;
+// #1883: the waterjet profile's file mirror.
+mod waterjet_dto;
+pub use waterjet_dto::*;
+// #4081: the laser profile's file mirror.
+mod laser_dto;
+pub use laser_dto::*;
 mod wire_edm_dto;
 pub use wire_edm_dto::*;
 // #541: the sinker burn's file mirror.
@@ -143,6 +171,18 @@ mod sinker_dto;
 pub use sinker_dto::*;
 mod trochoid_dto;
 pub use trochoid_dto::*;
+// #1444: the Slot Undercut's file mirror.
+mod undercut_dto;
+pub use undercut_dto::*;
+// #1894: the Multi-Axis Deburr's file mirror.
+mod multiaxis_deburr_dto;
+pub use multiaxis_deburr_dto::*;
+// #1862: a DXF profile's row.
+mod sketch_dto;
+pub use sketch_dto::{PrimitiveDto, SketchDto};
+// #3194: a recipe profile's shape.
+mod recipe_dto;
+pub use recipe_dto::{Across, RecipeDto};
 mod rest_dto;
 pub use rest_dto::*;
 mod approach;
@@ -152,8 +192,19 @@ pub use links::*;
 pub use entity::*;
 mod wire;
 pub use wire::*;
+// #3609: a project open read-only refuses a save over its own file.
+mod read_only;
+pub use read_only::refuse_read_only_save;
+// #3608: the project file's size and modification time, for the overwrite guard of a save.
+mod disk_stamp;
+pub use disk_stamp::DiskStamp;
 mod json;
 pub use json::*;
+// #3645: the component table and the tool stacks on file.
+mod component_wire;
+pub use component_wire::*;
+mod assembly_wire;
+pub use assembly_wire::{assembly_from_dto, assembly_to_dto, stack_from_dto, LinkDto, MountDto};
 mod apply;
 mod fidelity_migrate;
 mod pocket_adaptive_migrate;
@@ -164,6 +215,8 @@ mod swing_note;
 mod units_migrate;
 mod validate;
 use validate::*;
+// #4779: placement and unique names, over all rows.
+mod row_checks;
 mod wcs_migrate;
 // #342: the v53 -> v54 one-WCS-per-setup rung.
 mod wcs_one;
@@ -177,9 +230,13 @@ mod setup_options_dto;
 pub use setup_options_dto::SetupPostOptionsDto;
 // #316: setup links (v56), checked before any world write.
 mod setup_links;
+mod part_in_spindle_wire;
 // #368: a tool's modelled body on file (v57).
 mod tool_body_wire;
-pub use tool_body_wire::ToolBodyDto;
+pub use tool_body_wire::{body_to_dto, stated_body, HolderRefDto, ToolBodyDto};
 // #155: Pause / Home entries of the operation list.
 mod program_entry_dto;
+// #3012: pattern folders of the operation list.
+mod pattern_dto;
 pub use program_entry_dto::ProgramEntryDto;
+pub use pattern_dto::{PatternDto, PatternLayoutDto, PatternOrderDto};

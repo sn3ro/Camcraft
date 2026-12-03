@@ -4,19 +4,25 @@
 //! Provenance: our own code, moved unchanged from shell.rs (M-a, from our
 //! own spike), specced from the winit/egui-winit/egui-wgpu docs.
 
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::window::WindowId;
-
 use egui_wgpu::wgpu;
 use egui_wgpu::{Renderer, ScreenDescriptor};
 
 use super::super::shell::*;
-use super::super::{icons, view_pass, world};
-use super::{resize_frame_deadline, Shell};
+use super::super::{icons, ui_scale, view_pass, world};
+use super::{eye_boot, Shell};
 
 
 impl Shell {
+    /// The eye that `eye_boot` built, once: taken into the shell, or refused by name.
+    fn take_eye(&mut self) {
+        match eye_boot::take(&mut self.eye_rx) {
+            Some(Ok(eye)) => self.stock_eye = Some(eye),
+            Some(Err(err)) => diag_warn!("stock eye: {err} - the deviate sheet stands in"),
+            None => {}
+        }
+    }
+
+
     fn draw(&mut self) {
         if self.failed || self.occluded {
             return;
@@ -30,6 +36,7 @@ impl Shell {
         }
         // Commands the panels queued last frame land before the scene is
         // collected, so this frame draws what the user's click did.
+        self.take_eye();
         self.state.drain_actions();
         let title = self.state.window_title();
         if title != self.window_title {
@@ -63,6 +70,7 @@ impl Shell {
             exit_requested,
             frame_watch,
             next_repaint,
+            capture,
             state,
             ..
         } = self;
@@ -93,8 +101,13 @@ impl Shell {
 
         view_pass::sync_scene(view, device, queue, &scene, scene_digest);
 
-        let scale = window.scale_factor().clamp(0.1, 8.0);
-        let raw_input = winit_state.take_egui_input(window);
+        // #4563: the user's UI scale reaches egui before this frame starts.
+        ui_scale::apply(egui_ctx, state.ui_scale);
+        let scale = view_pass::shell_scale(window.scale_factor(), state.ui_scale.factor());
+        let mut raw_input = winit_state.take_egui_input(window);
+        // #1696: pictures the capture read-back finished arrive as egui's
+        // own Screenshot event, so the door that asked can match its token.
+        raw_input.events.extend(capture.drain_events(state));
 
         // Size the 3D target from last frame's layout, like the imgui shell.
         let want = view_pass::target_extent(*viewport_points, scale);
@@ -118,6 +131,7 @@ impl Shell {
         // UI logic first: the dock reports the viewport tab's size, the GPU
         // passes follow (the imgui shell's ordering law - panels drive
         // extent).
+        let size_before_layout = *viewport_points;
         let mut full_output = egui_ctx.run_ui(raw_input, |ui| {
             shell_layout(
                 ui,
@@ -129,12 +143,26 @@ impl Shell {
                 left_press,
             );
         });
+        let win_px = window.inner_size();
+        *viewport_points =
+            view_pass::viewport_after_layout(size_before_layout, *viewport_points, (win_px.width, win_px.height));
         let egui_delay = full_output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
         let delay = view_pass::state_redraw_delay(state, egui_delay, followup_redraw);
         *next_repaint = delay.and_then(|d| now().checked_add(d));
+        // #1696: the Report door asked egui for a window picture. Record
+        // its token; this same frame's egui pass is the subject, so the
+        // dialog the user just pressed is in the picture too - the whole
+        // window, the picture a triage needs.
+        if let Some(root) = full_output.viewport_output.get(&egui::ViewportId::ROOT) {
+            for cmd in &root.commands {
+                if let egui::ViewportCommand::Screenshot(token) = cmd {
+                    capture.want(token.clone(), now());
+                }
+            }
+        }
         drain_textures(renderer, device, queue, &mut full_output);
         winit_state.handle_platform_output(window, full_output.platform_output);
 
@@ -174,12 +202,12 @@ impl Shell {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("egui-shell-frame"),
         });
-        view_pass::encode(state, view, stock_eye, device, queue, &mut encoder);
+        view_pass::encode(state, view, stock_eye, device, queue, &mut encoder, scale);
 
         // Pass 2: egui over the surface.
         let sd = ScreenDescriptor {
             size_in_pixels: [conf.width, conf.height],
-            pixels_per_point: scale as f32,
+            pixels_per_point: full_output.pixels_per_point,
         };
         let mut buffer_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("egui-shell-buffers"),
@@ -208,11 +236,55 @@ impl Shell {
             .forget_lifetime();
         renderer.render(&mut pass, &clipped, &sd);
         drop(pass);
+        // #1696: a wanted picture renders this same frame a second time
+        // into a private texture - egui re-draws the identical clipped
+        // primitives (the renderer keeps no per-frame state), the 3D view
+        // is an image widget reading its already-uploaded texture - then
+        // the copy to the read-back buffer rides this encoder. The surface
+        // keeps its own config; only the private texture carries COPY_SRC.
+        let shot = if capture.due(state, now()) {
+            capture.begin(device, [conf.width, conf.height], conf.format)
+        } else {
+            None
+        };
+        if let Some(shot) = &shot {
+            let mut cpass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("report-capture-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: shot.view(),
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            renderer.render(&mut cpass, &clipped, &sd);
+            drop(cpass);
+            shot.encode_copy(&mut encoder);
+        }
         frame_watch.mark("encode", now());
         let mut submits = extra;
         submits.push(buffer_encoder.finish());
         submits.push(encoder.finish());
         queue.submit(submits);
+        if let Some(shot) = shot {
+            shot.finish();
+        }
+        capture.pump(device);
+        if capture.busy() {
+            // A completion must reach a frame without waiting for input:
+            // keep redrawing while the read-back is outstanding (the
+            // capture's timeout bounds how long this can spin).
+            window.request_redraw();
+        }
         queue.present(st);
         frame_watch.mark("submit+present", now());
         if let Some(line) = frame_watch.end(now()) {
@@ -241,126 +313,4 @@ fn drain_textures(
     }
 }
 
-impl winit::application::ApplicationHandler for Shell {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.window.is_none() && !self.failed {
-            self.init_gpu(el);
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-        }
-    }
-
-    /// #183: the MCP listener's wake-up - draw a frame, which answers it.
-    fn user_event(&mut self, _el: &ActiveEventLoop, _event: ()) {
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
-    }
-
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let WindowEvent::Occluded(occluded) = &event {
-            self.occluded = *occluded;
-        }
-        // Feed egui first (pointer/keyboard/text/scale), like the imgui
-        // shell's platform.prepare_frame; the EventResponse (child-viewport
-        // control flow) is inert for our single root viewport.
-        let repaint = match (self.winit_state.as_mut(), self.window.as_ref()) {
-            (Some(winit_state), Some(window)) => winit_state.on_window_event(window, &event).repaint,
-            _ => false,
-        };
-        if repaint && !self.occluded
-            && !matches!(event, WindowEvent::RedrawRequested | WindowEvent::Resized(_))
-            && let Some(window) = &self.window
-        {
-            self.followup_redraw = true;
-            window.request_redraw();
-        }
-        match &event {
-            // #107: the window X is a Quit like Ctrl+Q, so unsaved changes
-            // ask first. A shell whose GPU failed draws (and drains)
-            // nothing, so it closes at once.
-            WindowEvent::CloseRequested if self.failed => el.exit(),
-            WindowEvent::CloseRequested => {
-                crate::actions::quit(&mut self.state);
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            WindowEvent::Resized(size) => {
-                self.pending_resize = Some(*size);
-            }
-            WindowEvent::Occluded(false) | WindowEvent::Focused(true) => {
-                if let Some(window) = &self.window && !self.occluded {
-                    self.followup_redraw = true;
-                    window.request_redraw();
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                let resized = if let Some(size) = self.pending_resize {
-                    let deadline = resize_frame_deadline(self.last_resize_frame);
-                    if std::time::Instant::now() < deadline {
-                        return;
-                    }
-                    self.pending_resize = None;
-                    self.on_resize(size);
-                    self.followup_redraw = true;
-                    true
-                } else {
-                    false
-                };
-                self.draw();
-                if resized {
-                    let done = std::time::Instant::now();
-                    self.last_resize_frame = Some(done);
-                    // The layout's View3D size lands on a follow-up frame.
-                    // Keep that frame from immediately blocking the next
-                    // batch of pointer and resize events.
-                    if let (Some(next), Some(earliest)) = (
-                        self.next_repaint.as_mut(),
-                        done.checked_add(std::time::Duration::from_millis(16)),
-                    ) {
-                        *next = (*next).max(earliest);
-                    }
-                }
-                if self.exit_requested || self.state.request_quit {
-                    el.exit();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        // #144: an OS quit (macOS Cmd+Q / app-menu Quit) is a Quit like
-        // the window X; the window comes forward so the prompt is seen.
-        if super::super::os_quit::route_pending(&mut self.state) {
-            if self.failed {
-                el.exit();
-                return;
-            }
-            if let Some(window) = &self.window {
-                window.set_minimized(false);
-                window.focus_window();
-                window.request_redraw();
-            }
-        }
-        if self.occluded {
-            el.set_control_flow(ControlFlow::Wait);
-            return;
-        }
-        let resize_due = self.pending_resize.map(|_| resize_frame_deadline(self.last_resize_frame));
-        // A pending resize carries the repaint too. Its frame deadline
-        // supersedes older egui timers, including an immediate follow-up.
-        let next = resize_due.or(self.next_repaint);
-        match (next, self.window.as_ref()) {
-            (Some(deadline), Some(window)) if deadline <= std::time::Instant::now() => {
-                self.next_repaint = None;
-                window.request_redraw();
-                el.set_control_flow(ControlFlow::Wait);
-            }
-            (Some(deadline), Some(_)) => el.set_control_flow(ControlFlow::WaitUntil(deadline)),
-            _ => el.set_control_flow(ControlFlow::Wait),
-        }
-    }
-}
+mod events;

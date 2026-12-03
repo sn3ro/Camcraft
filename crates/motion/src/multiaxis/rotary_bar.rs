@@ -1,11 +1,12 @@
 //! The round bar a rotary rough turns (#16): the setup stock revolved
 //! about the work's fitted axis - the solid the centre-cutting audit
-//! judges Rotary Offset's posed path against. Its radius is the
-//! [`super::rotary_offset_in`] ladder's own top (the stock's farthest
-//! vertex from the axis, never less than the part's skin), its length
-//! the stations the stock and the part span. A block turning about the
-//! axis sweeps the same cylinder through its corner, so for a stock
-//! that is not round the bar is a superset: it errs toward solid.
+//! judges Rotary Offset's posed path against. Its radius is the stock's
+//! farthest vertex from the axis, never less than the part's skin; the
+//! [`super::rotary_offset_in`] ladder's top is one leave outside that
+//! radius. Its length is the stations the stock and the part span. A
+//! block turning about the axis sweeps the same cylinder through its
+//! corner. For a stock that is not round the bar is a superset: it
+//! errs toward solid.
 //!
 //! Provenance: the revolved stock envelope of 4-axis / mill-turn
 //! practice (a bar's material is everything within its radius between
@@ -23,6 +24,26 @@ use super::axis;
 /// path's frame. A fit that fails, or no finite extent, is the error.
 pub fn revolved_bar(facets: &[Triangle], stock: Option<&[Triangle]>) -> Result<Bar, GenError> {
     let ax = axis::fit(facets)?;
+    revolved_bar_about(facets, stock, ax)
+}
+
+/// [`revolved_bar`] about a stated axis the caller has judged (#2772
+/// parts 1-2, `axis_stated::judged_any`): the bar the centre-cutting
+/// audit reads must be the same line the kernel wrapped about.
+pub fn revolved_bar_stated(
+    facets: &[Triangle],
+    stock: Option<&[Triangle]>,
+    ax: axis::Axis,
+) -> Result<Bar, GenError> {
+    revolved_bar_about(facets, stock, ax)
+}
+
+/// The bar about `ax`, the plain entry's own body.
+fn revolved_bar_about(
+    facets: &[Triangle],
+    stock: Option<&[Triangle]>,
+    ax: axis::Axis,
+) -> Result<Bar, GenError> {
     let u = ax.dir;
     let (mut radius, mut lo, mut hi) = (0.0f64, f64::INFINITY, f64::NEG_INFINITY);
     for q in facets.iter().chain(stock.unwrap_or(&[])).flat_map(|t| [t.a, t.b, t.c]) {

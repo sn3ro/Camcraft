@@ -1,7 +1,7 @@
 //! #2011: EDM tool visibility matches selectable machine kinds (Wire EDM has a
 //! wire tool; Sinker Electrode stays hidden when Sinker EDM is not selectable).
 //! Provenance: our own structural UI tests over the tool library and tool editor.
-//! Gate map (#2011): covers ui::machine_modes, ui::egui_app::tool_library, ui::egui_app::tool_settings.
+//! Gate map (#2011): covers ui::machine_modes, ui::egui_app::tool_library_dialog, ui::egui_app::tool_settings.
 
 use camcraft_app::machine::{Kind as MachineKind, parse_mch};
 use camcraft_app::model;
@@ -40,28 +40,28 @@ fn sinker_electrode_is_hidden_when_sinker_edm_is_not_selectable_and_wire_is_offe
         .iter()
         .any(|(k, _, _)| *k == MachineKind::SinkerEdm);
     assert_eq!(
-        h.query_by_label_contains("EDM-E10X6  Ø").is_some(),
+        h.query_all_by_label("EDM-E10X6").next().is_some(),
         sinker_selectable,
         "Sinker Electrode catalog entry must only be visible when Sinker EDM is selectable"
     );
     assert!(
-        h.query_by_label_contains("EDM-W025  Ø").is_some(),
+        h.query_all_by_label("EDM-W025").next().is_some(),
         "Wire EDM is selectable, so the wire catalog entry must be visible"
     );
 
-    h.get_by_role_and_label(Role::ComboBox, "Tool type").click();
-    h.run_steps(3);
+    // #4335: the type column names the kinds of the offered rows only.
     assert_eq!(
-        h.query_by_label("sinker electrode").is_some(),
+        h.query_all_by_label("sinker electrode").next().is_some(),
         sinker_selectable,
-        "Catalog Tool type filter must hide sinker electrode unless Sinker EDM is selectable"
+        "the catalog rows must not name sinker electrode unless Sinker EDM is selectable"
     );
-    assert!(h.query_by_label("EDM wire").is_some(), "Catalog Tool type filter must list EDM wire");
-    h.get_by_label("All types").click();
-    h.run_steps(2);
+    assert!(h.query_all_by_label("EDM wire").next().is_some(), "a catalog row names EDM wire");
 
     h.get_by_label("New tool…").click();
     h.run_steps(3);
+    // #4335: the catalog rows name the kinds too; the form is in Properties.
+    h.state_mut().state.close_tool_library();
+    h.run_steps(2);
     h.query_all_by_role(Role::ComboBox)
         .find(|n| n.value().as_deref() == Some("End mill"))
         .expect("Type combo")
@@ -82,7 +82,7 @@ fn sinker_electrode_is_hidden_when_sinker_edm_is_not_selectable_and_wire_is_offe
     h.get_by_label("EDM wire").click_accesskit();
     h.run_steps(3);
     assert_eq!(h.state().state.tool_ui.tool_kind(), ToolKind::Wire);
-    assert!(h.query_by_label("Wire diameter").is_some(), "Wire diameter label shown");
+    assert!(h.query_all_by_label("Wire diameter").next().is_some(), "Wire diameter label shown");
     assert!(h.query_by_label("Spindle rpm").is_none(), "wire has no spindle rpm");
     assert!(h.query_by_label("Corner radius").is_none(), "wire has no corner radius");
     h.state_mut().state.tool_ui.name = "ShopWire025".into();
@@ -128,11 +128,14 @@ fn sinker_electrode_is_offered_only_when_sinker_edm_is_selectable_or_mounted() {
         .push_back(CommandKind::EditMachineApply { path: "sinker.mch".into(), machine: Box::new(m) });
     h.run_steps(3);
     assert!(
-        h.query_by_label_contains("EDM-E10X6  Ø").is_some(),
+        h.query_all_by_label("EDM-E10X6").next().is_some(),
         "mounting a Sinker EDM must reveal EDM-E10X6 in the catalog"
     );
     h.get_by_label("New tool…").click();
     h.run_steps(3);
+    // #4335: the catalog rows name the kinds too; the form is in Properties.
+    h.state_mut().state.close_tool_library();
+    h.run_steps(2);
     h.query_all_by_role(Role::ComboBox)
         .find(|n| n.value().as_deref() == Some("End mill"))
         .expect("Type combo")

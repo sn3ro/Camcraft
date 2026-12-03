@@ -229,8 +229,9 @@ fn clean_contour_verifies_silent() {
             tab_height: 0.0,
             entry: camcraft_app::machining3d::Entry3D::Plunge,
             helix_radius: 1.0,
-            blend_turns: false,
+            blend_turns: false, blend_radius: None,
             links: camcraft_app::links::Links::PLANAR,
+            picks: Default::default(),
         },
     )
     .unwrap();
@@ -585,7 +586,7 @@ fn hole_in_the_middle(bottom_z: f64) -> Toolpath {
 
 #[test]
 fn a_deeper_than_the_tool_hole_warns_from_its_cycle() {
-    // Law (e): entry to bottom spans 136 mm; flute+shank+holder is 130.
+    // Law (e): entry to bottom spans 136 mm; the wider shank starts at 30.
     // The plunge itself provokes nothing - the reach lives in the cycle.
     let r = rect(0.0, 0.0, 100.0, 100.0);
     let tool = deep_tool();
@@ -598,11 +599,10 @@ fn a_deeper_than_the_tool_hole_warns_from_its_cycle() {
 
 #[test]
 fn a_hole_within_reach_verifies_silent() {
-    // Same chain, 10 mm short of the reach law: nothing fires - and
-    // nothing may, because this is the shape every clean drill op makes.
+    // A 29 mm depth leaves the wider shank 1 mm above the mouth.
     let r = rect(0.0, 0.0, 100.0, 100.0);
     let tool = deep_tool();
-    let t = hole_in_the_middle(-115.0);
+    let t = hole_in_the_middle(-24.0);
     assert_eq!(verify(&t, &ctx(&r, None, &tool, Mode::Boundary)), Vec::new());
 }
 
@@ -673,10 +673,12 @@ fn cone_waterline() -> Toolpath {
     finishing3d::waterline(
         &cone_facets(96),
         &Finish3DParams {
+            gap_link: finishing3d::GapLink::Jump,
             pattern: finishing3d::FinishPattern::Waterline,
             stepover: None,
             tool_diameter: 6.0,
             tolerance: 0.1,
+            chord_tolerance: None,
             clearance_z: 25.0,
             retract_z: None,
             top_z: 16.0,
@@ -690,6 +692,7 @@ fn cone_waterline() -> Toolpath {
             entry_ramp: false,
             steep_stepover: None,
             pencil_reference: None,
+            waterlines: true,
         },
     )
     .expect("cone waterline")

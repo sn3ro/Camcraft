@@ -38,6 +38,8 @@ mod marks;
 // The wire clause (#1110): a wire cut stays out of the plan, by name.
 #[path = "stock_sim_wire.rs"]
 pub mod wire;
+#[path = "stock_sim_waterjet.rs"]
+pub mod waterjet;
 pub use carry::{
     CARRY_MACHINE_CHANGE_REFUSAL, CARRY_MACHINE_REFUSAL, carry_machine_refusal, incoming_body, machine_kind_name,
 };
@@ -46,88 +48,16 @@ pub use held::{engine_from_switch as carry_engine_from_switch, engine_note as ca
 
 use crate::geometry::Triangle;
 
-/// The document's stock, as an axis-aligned grid in world. Box and
-/// cylinder are stage A's analytic grids translated to the `Stock`
-/// entity's place; a rotated stock would need the grid in the stock's
-/// frame, and this kernel's law is one axis-aligned lattice - the
-/// refusal says so instead of silently ignoring the rotation. Model
-/// stock builds from its own world facets, the same mesh the viewport
-/// draws. `simulate_document` and re-machining (M3.1 D) read the stock
-/// through this law - one builder, two consumers, so a rest mask and
-/// the deviation verdict always describe the same solid.
-pub fn stock_grid(
-    world: &flecs_ecs::prelude::World,
-    setup: Option<&str>,
-    tool_r: f64,
-) -> Result<Dexel, String> {
-    use crate::geometry::transform_point;
-    use crate::stock::StockShape;
-    use crate::model;
+#[path = "stock_grid.rs"]
+mod grid;
+#[path = "stock_sim_incoming.rs"]
+mod incoming;
+pub use grid::stock_grid;
 
-    let stock_name = crate::setup::stock_entity_name(world, setup);
-    let stock_e = model::find_by_name(world, &stock_name)
-        .ok_or_else(|| format!("no stock '{stock_name}' - the program sim judges material, not air"))?;
-    let shape = model::stock_def_of(world, &stock_e)
-        .ok_or("the stock entity lost its shape")?;
-    // #2177: a square-turned stock is its unturned twin; oblique refused.
-    let (shape, loc) = crate::stock_follow::sim_frame(&shape, model::transform_of(world, &stock_e).unwrap_or_default())?;
-    let stock_facets: Vec<Triangle> = match &shape {
-        StockShape::FromModel { .. } => model::facets_of(world, &stock_e)
-            .unwrap_or_default()
-            .iter()
-            .map(|t| Triangle::new(
-                transform_point(t.a, loc.pos, loc.rot),
-                transform_point(t.b, loc.pos, loc.rot),
-                transform_point(t.c, loc.pos, loc.rot),
-            ))
-            .collect(),
-        _ => Vec::new(),
-    };
-    let (span_x, span_y) = match &shape {
-        StockShape::Box { dx, dy, .. } => (*dx, *dy),
-        StockShape::Cylinder { diameter, .. } => (*diameter, *diameter),
-        StockShape::FromModel { .. } => {
-            let (mut x0, mut x1, mut y0, mut y1) =
-                (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-            for t in &stock_facets {
-                for v in [t.a, t.b, t.c] {
-                    x0 = x0.min(v.x);
-                    x1 = x1.max(v.x);
-                    y0 = y0.min(v.y);
-                    y1 = y1.max(v.y);
-                }
-            }
-            ((x1 - x0).max(0.0), (y1 - y0).max(0.0))
-        }
-    };
-    // A program none of whose ops sweeps a tool through material (a
-    // probe-only program, #592: the probe stays out of the plan) has no
-    // radius to size the lattice by - `min` over nothing is +inf, and
-    // an infinite cell was refused as "invalid stock simulation setup",
-    // naming the wrong cause. The stock then simply stands uncut: size
-    // its lattice by the span alone (the grid ceiling's floor), and the
-    // verdict reads the raw stock against the part - clean when they
-    // agree, rest where they don't, never a gouge it did not cut.
-    // Exactly +inf (the empty fold), nothing wider: a NaN or negative
-    // radius still reaches `auto_cell` and is refused by name (review
-    // of #599) - only "no tool cut" falls back to the span.
-    let sizing_r = if tool_r == f64::INFINITY { 0.0 } else { tool_r };
-    let cell = auto_cell(sizing_r, span_x, span_y);
-    let dex = match &shape {
-        StockShape::FromModel { .. } => {
-            Dexel::from_facets(&stock_facets, cell).map_err(|e| e.to_string())?
-        }
-        s => {
-            let mut d = Dexel::from_shape(s, cell).map_err(|e| e.to_string())?;
-            // The analytic grids are built origin-centered; the stock
-            // entity's place moves the lattice itself, so the moves
-            // stay in the world frame the viewport and post read.
-            d.translate_origin(loc.pos.x, loc.pos.y, loc.pos.z);
-            d
-        }
-    };
-    Ok(dex)
-}
+// The plan both the verdict and the field eye walk (#2528 split).
+#[path = "stock_sim_plan.rs"]
+mod plan;
+pub(crate) use plan::{bull_corner, plan_program, plan_program_until_ungenerated, Planned};
 
 /// Simulate the whole document's program: the operations in posting
 /// order (through [`crate::posting::program_ops`] - so what the sim
@@ -141,8 +71,27 @@ pub fn stock_grid(
 pub fn simulate_document(
     world: &flecs_ecs::prelude::World,
 ) -> Result<ProgramSim, String> {
+    let (dev, display, _) = simulate_program(world, false)?;
+    let surface = display.surface(&color_classes(&dev));
+    Ok(ProgramSim { dev, surface })
+}
+
+/// Check the program against the part, reporting explicitly acknowledged
+/// incoming stock deficits separately when their columns are unchanged.
+pub(crate) fn simulate_for_post(
+    world: &flecs_ecs::prelude::World,
+) -> Result<(Deviation, Option<String>), String> {
+    let (dev, _, inherited) = simulate_program(world, true)?;
+    Ok((dev, inherited))
+}
+
+fn simulate_program(
+    world: &flecs_ecs::prelude::World,
+    for_post: bool,
+) -> Result<(Deviation, Dexel, Option<String>), String> {
     let planned = plan_program(world)?;
     wire::refuse_wire_cuts(world)?;
+    waterjet::refuse_waterjet_cuts(world)?;
     refuse_unjudged(&planned)?;
     // #864: a part imported coarser than promised tightens the verdict by
     // its excess; one too coarse for that is refused by name, not judged -
@@ -168,13 +117,19 @@ pub fn simulate_document(
     // #1595: and its mark - an Engrave's or Trace's own sweep, within
     // the budget the operation's own law holds it to.
     credit_marks(&mut dev, &display, &model_facets, &marks::program_marks(world, &planned, walked.spanned, &walked.frame));
+    // #2400: declared pocket/slot corner reliefs, bounded by cutter radius and cut floor.
+    let reliefs = program_corner_reliefs(world, &planned, walked.spanned, &walked.frame);
+    credit_corner_reliefs(&mut dev, &display, &model_facets, &reliefs);
     // #320: a gouge on a block a later setup set aside for a new one.
     if let Some(left) = &walked.left {
         carry::fold_left(&mut dev, left);
     }
-    let classes = color_classes(&dev);
-    let surface = display.surface(&classes);
-    Ok(ProgramSim { dev, surface })
+    let inherited = if for_post && !walked.spanned && carry_engine() == Backend::Column {
+        incoming::report(world, walked.frame.as_deref(), &planned, &display, &mut dev)
+    } else {
+        None
+    };
+    Ok((dev, display, inherited))
 }
 
 /// The kinds the column verdict cannot judge, refused by name before
@@ -208,219 +163,21 @@ pub(crate) fn refuse_unjudged(planned: &[Planned]) -> Result<(), String> {
     Ok(())
 }
 
-/// One operation of the program, resolved for the sim: its cached
-/// moves and the atom its tool sweeps.
-pub(crate) struct Planned {
-    /// The operation's name - the sim timeline's key for it.
-    pub name: String,
-    pub moves: Vec<crate::cl::Move>,
-    pub radius: f64,
-    pub ball: bool,
-    pub cone: Option<f64>,
-    /// The bull nose's corner radius (M13.1), `bull_corner`'s law.
-    pub corner: Option<f64>,
-    pub setup: Option<String>,
-    /// A rotary op's fitted axis (M13.1): the eye chords its turns
-    /// about it (`rotary::simulate_rotary_slice`); the column verdict
-    /// refuses the program by name. `None` for every other kind.
-    pub rotary: Option<crate::verify::RotaryAxis>,
-    /// A Turn-family op's nose and spindle (#19): the eye revolves
-    /// its moves about the axis (`lathe::lathe_plan`); the column
-    /// verdict refuses the program by name. `None` for every mill op.
-    pub lathe: Option<LathePlan>,
-    /// The edge breaks the op was asked to cut (#303); empty for every
-    /// kind but the chamfer and the deburr.
-    pub breaks: Vec<crate::cl::EdgeBreak>,
-    /// #2435: the breaks are a 2D Chamfer's, whose tip the law puts on
-    /// a wall - credited only where it stands on one (`on_walls`).
-    pub walled: bool,
-    /// The mark budget and target part(s) the op declares (#1595, #1627,
-    /// `operation::mark_law`): `Some` only for an Engrave or Trace.
-    pub mark: Option<crate::operation::mark_law::SimMark>,
-    /// A sinker electrode's atom (#541, #1152). The column verdict cuts
-    /// it; the field eye has no electrode atom and refuses the program
-    /// by name. `None` for every other tool.
-    pub electrode: Option<held::ElectrodeAtom>,
-    /// #2441: a twist drill's cone carries a cylindrical flute above
-    /// `r * cot`, unlike a truncated chamfer `Taper`.
-    pub drill: bool,
+pub(super) fn program_corner_reliefs(
+    world: &flecs_ecs::prelude::World,
+    planned: &[Planned],
+    spanned: bool,
+    frame: &Option<String>,
+) -> Vec<crate::verify::CornerReliefZone> {
+    planned
+        .iter()
+        .filter(|p| !spanned || crate::setup::effective(world, p.setup.as_deref()) == *frame)
+        .flat_map(|p| p.corner_reliefs.iter().copied())
+        .collect()
 }
 
 /// The field eye's refusal of a sinker electrode (#541), said once.
 pub const ELECTRODE_FIELD_REFUSAL: &str = "the stock view has no sinker electrode atom yet - the program verdict (the column engine's box atom) judges the burn";
-
-/// The corner radius a tool's atom carries (M13.1): Some only for a
-/// bull nose with a real corner, clamped to the tool radius (the
-/// `Tool::is_sane` bound, restated so the atom can never be handed a
-/// corner wider than its tool). A zero corner IS the flat end mill,
-/// cut by the disc exactly; a non-finite one refuses by name.
-pub(crate) fn bull_corner(tool: &crate::tools::Tool) -> Result<Option<f64>, String> {
-    if tool.kind != crate::tools::ToolKind::BullNose {
-        return Ok(None);
-    }
-    let (c, r) = (tool.corner_r, tool.diameter * 0.5);
-    if !(c.is_finite() && r.is_finite() && c >= 0.0 && r > 0.0) {
-        return Err(format!("bull nose carries no sane corner (corner radius {c}, radius {r})"));
-    }
-    Ok((c > 0.0).then_some(c.min(r)))
-}
-
-/// The program in posting order, each op resolved to its tool's atom
-/// - the one plan both the column verdict and the field eye walk.
-pub(crate) fn plan_program(world: &flecs_ecs::prelude::World) -> Result<Vec<Planned>, String> {
-    plan_ops(world, &crate::posting::program_ops(world)?)
-}
-
-/// The playback's plan (#2280): [`plan_program`] up to the first op
-/// with no toolpath, and that op and every op after it, in program
-/// order (empty when every op has a toolpath). The verdict and the
-/// post never read this: they keep `plan_program`, which refuses.
-pub(crate) fn plan_program_until_ungenerated(
-    world: &flecs_ecs::prelude::World,
-) -> Result<(Vec<Planned>, crate::posting::OpList), String> {
-    let (ops, rest) = crate::posting::program_ops_until_ungenerated(world)?;
-    Ok((plan_ops(world, &ops)?, rest))
-}
-
-fn plan_ops(world: &flecs_ecs::prelude::World, ops: &[(String, flecs_ecs::prelude::Entity)]) -> Result<Vec<Planned>, String> {
-    use crate::model;
-
-    // Tools and cached paths, resolved once, in program order. The
-    // atom follows the tool kind (stage A's law): a ball nose sweeps
-    // the exact sphere; a chamfer mill sweeps its exact cone (M2.4 B
-    // - the disc would phantom-gouge every chamfer wall against the
-    // full radius at the corner depth); a bull nose sweeps its exact
-    // corner-rounded solid (M13.1 - the disc it rode before removed
-    // the fillet's ring the real tool leaves); everything whose cut
-    // IS its cylinder - end mills, drills, bores - sweeps the disc,
-    // and a tap sweeps the disc of its thread's core (#266,
-    // `tool_law::cutting_radius`).
-    let mut planned: Vec<Planned> = Vec::with_capacity(ops.len());
-    for (name, e) in ops {
-        let op = model::operation_of(world, e)
-            .ok_or_else(|| format!("{name}: lost its operation"))?;
-        if wire::skips(&op) {
-            continue;
-        }
-        // The rotary clause (M13.1): between two stations a rotary
-        // move turns the WORK, so the tool sweeps an annular sector
-        // about the fitted axis - a torus-family solid no stock engine
-        // has in closed form. The field arm chords the turn
-        // (`Stock::simulate_rotary`, the `rotary_chords` pre-pass:
-        // pose lerped per sub-chord at a stated sag) with parity
-        // against the radial law on the sim's bar and on the app's
-        // fixtures (`rotary_field_parity.rs`), so the plan carries the
-        // fitted axis for the eye; a kind whose parity or cost is not
-        // proved refuses by name here (`rotary::rotary_kind_lift`),
-        // and the column VERDICT refuses every rotary program by name
-        // in `simulate_document` (`ROTARY_VERDICT_REFUSAL`).
-        let rotary = rotary::rotary_plan(world, name, &op)?;
-        let tool = model::find_by_name(world, &op.tool)
-            .and_then(|t| model::tool_of(world, &t))
-            .ok_or_else(|| format!("{name}: tool {} is not in the library", op.tool))?;
-        // A touch probe removes no stock (#108): its stylus only ever
-        // meets the part tangent, and the protected-move law in
-        // `operation::probe_op` already convicted any other meeting -
-        // so the probe op carves nothing and stays out of the plan.
-        // A plasma torch (#670) cuts THROUGH the plate along a kerf the
-        // dexel column model has no atom for: the plasma verdicts (cut
-        // order, kerf crossings, the through-cut) are #672's laws, and
-        // the generator certified that no lit move's kerf reaches the
-        // part - so the torch carves nothing here, said not silenced.
-        if matches!(tool.kind, crate::tools::ToolKind::Probe | crate::tools::ToolKind::Torch | crate::tools::ToolKind::Wire) {
-            continue;
-        }
-        let cache = model::toolpath_of(world, e)
-            .ok_or_else(|| format!("{name}: lost its toolpath"))?;
-        // The cone's slope, cot of the half-angle from the axis -
-        // the number the dexel / drill cone reads directly, so the sim and
-        // the congruence door in `generate` see the same steel (#2441).
-        let (cone, drill) = match tool.kind {
-            crate::tools::ToolKind::Taper => {
-                let tan_half = (tool.tip_angle.to_radians() * 0.5).tan();
-                if tan_half.is_finite() && tan_half > 0.0 && tool.tip_angle > 0.0 && tool.tip_angle < 180.0 {
-                    (Some(1.0 / tan_half), false)
-                } else {
-                    return Err(format!(
-                        "{name}: chamfer mill {} carries no sane cone (tip angle {})",
-                        op.tool, tool.tip_angle
-                    ));
-                }
-            }
-            crate::tools::ToolKind::Drill => {
-                if (tool.tip_angle - 180.0).abs() <= 1e-9 {
-                    (None, false)
-                } else {
-                    let tan_half = (tool.tip_angle.to_radians() * 0.5).tan();
-                    if tan_half.is_finite() && tan_half > 0.0 && tool.tip_angle > 0.0 && tool.tip_angle < 180.0 {
-                        (Some(1.0 / tan_half), true)
-                    } else {
-                        return Err(format!(
-                            "{name}: drill {} carries no sane point cone (tip angle {})",
-                            op.tool, tool.tip_angle
-                        ));
-                    }
-                }
-            }
-            _ => (None, false),
-        };
-        let corner = bull_corner(&tool).map_err(|e| format!("{name}: {e}"))?;
-        // The revolved clause (#19, was M5.2 G.2's refusal): a Turn-
-        // family path lives in the half-plane of its fitted axis, so
-        // the plan carries the nose and that axis for the field eye's
-        // revolved stadium, a blade its own footprint (`lathe`, #21).
-        let lathe = lathe::lathe_plan(world, name, &op, &tool, &cache.path.moves)?;
-        // A turning insert's cutting feature is its nose (a blade's,
-        // half its band - `LathePlan::feature`): the display cell law
-        // (`auto_cell`) reads it, not the IC. Every other tool sweeps
-        // its cutting radius - a tap its thread's core (#266, #985).
-        // A sinker electrode (#541) sweeps its rectangular face - or its
-        // outline (#1152) - grown by the condition's spark gap; its
-        // radius is the least half extent, which only the cell law reads.
-        let electrode = match &op.params {
-            crate::operation::OpParams::SinkerBurn(sb) if tool.kind == crate::tools::ToolKind::Electrode => {
-                let gap = crate::operation::sinker_op::condition_gap(world, op.setup.as_deref(), sb)
-                    .map_err(|e| format!("{name}: {e}"))?;
-                Some(held::ElectrodeAtom::of(&tool, gap))
-            }
-            // #545: the side burn sweeps the same box atom along its
-            // lateral move.
-            crate::operation::OpParams::SinkerSideBurn(sb) if tool.kind == crate::tools::ToolKind::Electrode => {
-                let gap = crate::operation::sinker_side_op::side_gap(world, op.setup.as_deref(), sb)
-                    .map_err(|e| format!("{name}: {e}"))?;
-                Some(held::ElectrodeAtom::of(&tool, gap))
-            }
-            _ => None,
-        };
-        let radius = match (lathe, &electrode) {
-            (Some(plan), _) => plan.feature(),
-            (None, Some(e)) => e.half[0].min(e.half[1]),
-            (None, None) => crate::operation::thread_op::sim_radius(&tool, &op.params).map_err(|e| format!("{name}: {e}"))?,
-        };
-        // #546: a wear-compensated burn is judged as the worn electrode burns it.
-        let moves = crate::operation::sinker_wear_op::judged(world, &op, electrode.as_ref().map(|e| e.gap), cache.path.moves)
-            .map_err(|e| format!("{name}: {e}"))?;
-        planned.push(Planned {
-            name: name.clone(),
-            moves,
-            // #529: only what the op itself declared, never wider. #2308:
-            // and never a stock edge's bevel over a part.
-            breaks: if breaks::breaks_stock_edge(world, &op) { Vec::new() } else { breaks::bounded(name, &op.params, cache.path.breaks) },
-            walled: matches!(op.params, crate::operation::OpParams::Chamfer2D { .. }),
-            mark: crate::operation::mark_law::sim_mark_of(world, &op, tool.diameter * 0.5),
-            radius,
-            ball: tool.kind == crate::tools::ToolKind::BallNose,
-            cone,
-            corner,
-            setup: op.setup,
-            rotary,
-            lathe,
-            electrode,
-            drill,
-        });
-    }
-    Ok(planned)
-}
 
 /// The part as the machine must leave it: every model's facets in
 /// world, minus the stock (setup furniture, not design intent) - and

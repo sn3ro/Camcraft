@@ -8,7 +8,8 @@
 //!
 //! Gate map (#1559): covers camcraft_app::operation (generate,
 //! top_stock), camcraft_motion::machining2d (levels, descent,
-//! contour_bore, adaptive_troch), camcraft_motion::approach.
+//! contour_bore, adaptive_troch), camcraft_motion::machining3d (descent,
+//! level_ctx; #4749), camcraft_motion::approach.
 //!
 //! Provenance: our own fixtures (common::solid_part); the shop rule
 //! never to rapid into uncut stock. No vendor material.
@@ -60,7 +61,7 @@ fn faced_world() -> (World, History) {
     h.execute(&world, AddTool::new(&world, TOOL, t).expect("tool"));
     let face = OpParams::Face {
         holes: Default::default(),
-        blend_turns: false,
+        blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 4.0,
         clearance_z: Height::fixed(20.0),
@@ -70,6 +71,7 @@ fn faced_world() -> (World, History) {
         feed: 1200.0,
         plunge_feed: 300.0,
         climb: true,
+        picks: Default::default(),
     };
     h.execute(&world, CreateOperation::new(&world, "Face", TOOL, SrcRef::Stock, face).expect("face"));
     h.execute(&world, GenerateOperation::new(&world, "Face").expect("face generation"));
@@ -97,6 +99,7 @@ fn adaptive(method: AdaptiveMethod, top: f64) -> OpParams {
 
 fn adaptive_with(method: AdaptiveMethod, top: f64, troch: AdaptiveTrochParams) -> OpParams {
     OpParams::Adaptive2D {
+        rest: None,
         blend_radius: None,
         blend_turns: false,
         links: camcraft_app::links::Links::PLANAR,
@@ -116,6 +119,9 @@ fn adaptive_with(method: AdaptiveMethod, top: f64, troch: AdaptiveTrochParams) -
         optimal_load: camcraft_app::load::DEFAULT_OPTIMAL_LOAD,
         method,
         troch,
+        corner_relief: Default::default(),
+        pass_start: Default::default(),
+        picks: Default::default(),
     }
 }
 
@@ -139,8 +145,10 @@ fn contour_inside(entry: Entry3D, top: f64) -> OpParams {
         tab_height: 0.0,
         entry,
         helix_radius: 1.0,
-        blend_turns: false,
+        blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
+        chain_overrides: Vec::new(),
+        picks: Default::default(),
     }
 }
 
@@ -260,4 +268,51 @@ fn a_finish_after_the_rough_enters_through_the_cleared_bore_unchanged() {
         .map(|m| m.to.z);
     assert_eq!(entry.map(|z| (z - 1.0 - PLUNGE_HEIGHT).abs() < 1e-6), Some(true), "the plain entry to Top + the plunge height: {entry:?}");
     posts(&world);
+}
+
+fn pocket3d(entry: Entry3D, top: f64) -> OpParams {
+    OpParams::Pocket3D {
+        pass_start: Default::default(),
+        links: camcraft_app::links::Links::ROUGH3D,
+        stepover: 3.0,
+        stock_to_leave: 0.0,
+        clearance_z: Height::fixed(20.0),
+        retract_z: None,
+        top_z: Height::fixed(top),
+        bottom_z: Height::fixed(0.0),
+        stepdown: 4.0,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        climb: true,
+        strategy: camcraft_app::machining2d::PocketStrategy::Waterline,
+        entry,
+        helix_radius: 2.0,
+        rest_rough: false,
+        optimal_load: camcraft_app::load::DEFAULT_OPTIMAL_LOAD,
+        feed_opt: false,
+        shell: false,
+        method: AdaptiveMethod::Spiral,
+        picks: Default::default(),
+    }
+}
+
+/// #4749: the 3D Pocket under the same carried stock - its arm lays the
+/// carried top over the ladder as the 2D arms do, so each descent starts
+/// over the faced top and feeds down. Before the fix the entry rapided
+/// to Top + the plunge height (Z 8), inside the stock faced at Z 10.
+#[test]
+fn pocket3d_with_top_under_the_faced_top_feeds_through_the_carried_stock() {
+    for entry in [Entry3D::Plunge, Entry3D::Helix] {
+        let (world, mut h) = faced_world();
+        let name = "Pocket3D";
+        let src = SrcRef::Entity("plate".into());
+        h.execute(&world, CreateOperation::new(&world, name, TOOL, src, pocket3d(entry, TOP)).expect("create"));
+        h.execute(&world, GenerateOperation::new(&world, name).expect("generate"));
+        let e = model::find_by_name(&world, name).expect("op");
+        assert_eq!(camcraft_app::operation::status_of(&world, &e), OpStatus::Ok, "{entry:?}");
+        let tp = model::toolpath_of(&world, &e).expect("cached path");
+        let (path, warns) = (tp.path.clone(), tp.warnings.clone());
+        assert_safe_entry(&world, &format!("pocket3d {entry:?}"), &path, &warns);
+        posts(&world);
+    }
 }

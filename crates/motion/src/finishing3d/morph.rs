@@ -53,7 +53,7 @@ use crate::machining2d::GenError;
 use super::ladder::levels;
 use super::march::emit_runs;
 use super::params::{
-    Finish3DParams, dirs, refinement_floor, scallop_stepdown, validate,
+    Finish3DParams, chord_budget, dirs, refinement_floor, scallop_stepdown, validate,
 };
 use super::rings::emit_rings;
 use super::scan::level_region;
@@ -171,6 +171,11 @@ fn resample(pts: &[Point2], n: usize) -> Vec<Point2> {
 /// byte for byte.
 pub fn morph(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenError> {
     validate(p, facets)?;
+    if !p.waterlines {
+        return Err(GenError::Invalid(
+            "Morph 3D finish lofts between waterline rings - enable waterlines or pick a shallow-first pattern".into(),
+        ));
+    }
     let r = p.tool_diameter * 0.5;
     let sups = build_sups(facets, r);
     let zs = levels(p, r, facets)?;
@@ -223,7 +228,7 @@ pub fn morph(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenErr
                     &sup,
                     delta0,
                     p.tolerance,
-                    p.tolerance * 0.25,
+                    chord_budget(p),
                     refinement_floor(delta0, p.min_step),
                 ));
             }

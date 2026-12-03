@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{Align2, Color32, FontId, Rect, Stroke, Ui};
+use egui::{Align2, FontId, Rect, Stroke, Ui};
 
 use crate::state::{CommandKind, State};
 
@@ -57,6 +57,13 @@ pub(super) fn classify(paths: &[PathBuf]) -> Result<PathBuf, String> {
 pub(super) fn take_drop(ui: &Ui, state: &mut State) {
     let files = ui.ctx().input(|i| i.raw.dropped_files.clone());
     if files.is_empty() {
+        return;
+    }
+    // #1863: one `.dxf` is a profile for the active setup's stock.
+    if let [file] = files.as_slice()
+        && super::dxf_drop::is_dxf(file.path())
+    {
+        super::dxf_drop::take(state, file);
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -140,14 +147,14 @@ pub(super) fn paint_hint(ui: &Ui, rect: Rect, pal: &super::theme::Tokens) {
     let radius = f32::from(pal.radius_window);
     let stroke_w = (pal.font_label / 5.5).clamp(1.0, 6.0);
     let font_px = (pal.font_label * 2.0).max(12.0);
-    painter.rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+    painter.rect_filled(rect, 0.0, pal.drop_veil);
     painter.rect_stroke(
         rect.shrink(inset),
         radius,
-        Stroke::new(stroke_w, Color32::WHITE),
+        Stroke::new(stroke_w, pal.overlay_text),
         egui::StrokeKind::Inside,
     );
-    painter.text(rect.center(), Align2::CENTER_CENTER, HINT, FontId::proportional(font_px), Color32::WHITE);
+    painter.text(rect.center(), Align2::CENTER_CENTER, HINT, FontId::proportional(font_px), pal.overlay_text);
 }
 
 #[cfg(test)]
@@ -172,6 +179,20 @@ mod tests {
         let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models/solidcraft_for_beginners.sc");
         assert_eq!(classify(std::slice::from_ref(&sample)), Ok(sample.clone()));
         assert!(classify(&[d("gone.SC")]).expect_err("gone").contains("gone.SC is not a readable file"));
-        assert!(classify(&[d("notes.txt")]).expect_err("ext").contains(".sc)"));
+        assert!(classify(&[d("notes.txt")]).expect_err("ext").contains(".sc, .solidcraft)"));
     }
+
+    #[test]
+    fn a_solidcraft_extension_drop_uses_the_model_filter_case_insensitively() {
+        let dir = std::env::temp_dir().join(format!("camcraft-drop-solidcraft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp directory");
+        for name in ["part.solidcraft", "part.SoLiDcRaFt"] {
+            let path = dir.join(name);
+            std::fs::write(&path, b"placeholder").expect("temp file");
+            assert_eq!(classify(std::slice::from_ref(&path)), Ok(path.clone()));
+        }
+        assert!(classify(&[d("gone.SOLIDCRAFT")]).expect_err("gone").contains("gone.SOLIDCRAFT is not a readable file"));
+        std::fs::remove_dir_all(dir).expect("remove temp directory");
+    }
+
 }

@@ -14,6 +14,8 @@ use camcraft_app::cl::{Move, MoveKind, Toolpath};
 use camcraft_app::geometry::Point3;
 use camcraft_app::operation::{self, Height, OpParams, OpType};
 use camcraft_app::post::{self, cnc, Dump, Smoothing};
+use camcraft_app::posting;
+use camcraft_app::schema::PostRef;
 use camcraft_app::smoothing::{self, FINISH_SHARE, ROUGH_MAX_MM};
 
 fn script(name: &str) -> &'static str {
@@ -22,13 +24,17 @@ fn script(name: &str) -> &'static str {
 
 /// A one-feed section, with or without a smoothing ask.
 fn program(name: &str, ask: Option<Smoothing>) -> String {
+    program_with_options(name, ask, &serde_json::Value::Null)
+}
+
+fn program_with_options(name: &str, ask: Option<Smoothing>, options: &serde_json::Value) -> String {
     let p = |x: f64, z: f64| Point3::new(x, 0.0, z);
     let t = Toolpath::new(vec![
         Move::new(MoveKind::Rapid, p(0.0, 25.0), p(0.0, 5.0), None),
         Move::new(MoveKind::Feed, p(0.0, 5.0), p(20.0, -1.0), Some(600.0)),
         Move::new(MoveKind::Rapid, p(20.0, -1.0), p(20.0, 25.0), None),
     ]);
-    let d = Dump {
+    let mut d = Dump {
         op_name: "Contour1",
         tool_number: 1,
         tool_name: "EM",
@@ -39,8 +45,17 @@ fn program(name: &str, ask: Option<Smoothing>) -> String {
         smoothing: ask,
         ..Dump::default()
     };
+    let machine = if name == "Heidenhain Klartext" {
+        d.tool_kind = "Flat end mill";
+        d.stock = [-10.0, 30.0, -10.0, 10.0];
+        d.stock_bottom_z = Some(-2.0);
+        let mch = camcraft_app::posting::builtin_machine_text("Fehlmann Picomax 55 (iTNC 530)").unwrap();
+        post::machine::mirror(&camcraft_app::machine::parse_mch(mch).unwrap())
+    } else {
+        serde_json::Value::Null
+    };
     let text = cnc::serialize(&post::dump(&t, &d));
-    match post::post(script(name), &serde_json::Value::Null, &text) {
+    match post::engine::run_with(script(name), &machine, &text, options) {
         Ok(out) => out.program,
         Err(e) => panic!("{name}: {e}"),
     }
@@ -58,6 +73,10 @@ fn off_is_byte_identical_and_writes_no_smoothing_word() {
     // #542: a sinker post serves sinker EDMs only (no smoothing words).
     let sinker = camcraft_app::posting::SINKER_POSTS;
     for (name, _) in camcraft_app::posting::shipped_posts().expect("the shipped posts read").iter().filter(|(n, _)| *n != "Fanuc Lathe" && !sinker.contains(n)) {
+        // agie_native checks the three native files with smoothing off and the refusal with it on.
+        if posting::agie::is_native(&PostRef::Named((*name).to_owned())) {
+            continue;
+        }
         let off = program(name, None);
         for w in ["G5.1", "G187", "CYCLE832", "G62 ", "SMOOTHING"] {
             assert!(!off.contains(w), "{name} wrote {w} with smoothing off:\n{off}");
@@ -73,10 +92,10 @@ fn off_is_byte_identical_and_writes_no_smoothing_word() {
 fn each_dialect_writes_its_words_and_undoes_them_at_the_section_end() {
     // (post, finish words, rough words, the reset line's words)
     let cases: [(&str, &[&str], &[&str], &str); 4] = [
-        ("Tormach PathPilot", &["G64", "P0.01"], &["G64", "P0.1"], "G64 P0.025"),
+        ("Tormach PathPilot", &["G64", "P0.0004"], &["G64", "P0.0039"], "G64 P0.001"),
         ("Haas", &["G187", "P3", "E0.01"], &["G187", "P1", "E0.1"], "G187"),
         ("Siemens 840D", &["CYCLE832(0.01,_FINISH,1)"], &["CYCLE832(0.1,_ROUGH,1)"], "CYCLE832()"),
-        ("Heidenhain", &["G62", "T0.01"], &["G62", "T0.1"], "G62"),
+        ("Heidenhain", &["G62", "T0.01", "P01 0"], &["G62", "T0.1", "P01 1"], "G62"),
     ];
     for (name, fin, rough, reset) in cases {
         for (ask, want) in [(FINISH, fin), (ROUGH, rough)] {
@@ -138,7 +157,7 @@ fn carvera_names_the_ask_once_and_otherwise_posts_the_off_program() {
 fn the_smoothing_reset_comes_before_the_program_end() {
     // The last section's reset is written before the program ends, so no
     // tolerance outlives the program.
-    for (name, reset) in [("Tormach PathPilot", "G64 P0.025"), ("Haas", "G187"), ("Siemens 840D", "CYCLE832()"), ("Heidenhain", "G62")] {
+    for (name, reset) in [("Tormach PathPilot", "G64 P0.001"), ("Haas", "G187"), ("Siemens 840D", "CYCLE832()"), ("Heidenhain", "G62")] {
         let prog = program(name, FINISH);
         let lines: Vec<&str> = prog.lines().collect();
         let last_reset = lines.iter().rposition(|l| l.trim_end_matches('*').trim_end().ends_with(reset) || l.contains(&format!("{reset} ")) || l.contains(&format!("{reset}*")));
@@ -157,7 +176,7 @@ fn finish_ops_ask_their_tolerance_and_rough_ops_ask_from_their_stock() {
     // A contour that finishes asks its own tolerance; leaving stock, it roughs.
     let base = OpParams::Face {
         holes: Default::default(),
-        blend_turns: false,
+        blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
@@ -167,6 +186,7 @@ fn finish_ops_ask_their_tolerance_and_rough_ops_ask_from_their_stock() {
         feed: 1200.0,
         plunge_feed: 300.0,
         climb: true,
+        picks: Default::default(),
     };
     let seed = |ty: OpType| operation::retype_params(&base, ty.ordinal());
     let mut contour = seed(OpType::Contour);
@@ -218,4 +238,24 @@ fn the_switch_undoes_redoes_and_round_trips_the_project_file() {
     let off = std::fs::read_to_string(&path).expect("read off");
     assert!(!off.contains("smoothing"), "off writes no key");
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn linuxcnc_and_tormach_smoothing_tolerance_never_writes_g64_p0() {
+    // #4147: PathPilot / LinuxCNC reads G64 P0 as G64 with no deviation limit.
+    // When a smoothing tolerance is under the written format resolution,
+    // the post must clamp to the smallest positive value and never write P0.
+    let small_smooth = Some(Smoothing { tol_mm: 0.0001, finish: true });
+    let linuxcnc = program("LinuxCNC", small_smooth);
+    assert!(linuxcnc.contains("\nG64 P0.001\n"), "LinuxCNC clamped to smallest positive mm: {linuxcnc}");
+    assert!(!linuxcnc.contains("G64 P0\n") && !linuxcnc.contains("G64 P0.000\n"), "LinuxCNC never P0: {linuxcnc}");
+
+    for (units, unit_word) in [("mm", "G21"), ("inch", "G20")] {
+        let options = serde_json::json!({ "Units": units });
+        for (ask, smoothing) in [(FINISH, "G64 P0.0004"), (small_smooth, "G64 P0.0001")] {
+            let prog = program_with_options("Tormach PathPilot", ask, &options);
+            assert!(prog.split_whitespace().any(|word| word == unit_word), "{prog}");
+            assert_eq!(lines_with(&prog, "G64"), ["G64 P0.001", smoothing, "G64 P0.001"], "{prog}");
+        }
+    }
 }

@@ -40,7 +40,9 @@ pub(super) fn roughing2d_pane(
     mut troch: Option<(&mut camcraft_app::machining2d::AdaptiveMethod, &mut camcraft_app::machining2d::AdaptiveTrochParams)>,
     links: &mut camcraft_app::links::Links,
     arc: (&mut bool, &mut Option<f64>),
+    corner_relief: &mut camcraft_app::machining2d::CornerRelief,
     tilt: &mut Option<Tilt>,
+    pass_start: Option<&mut camcraft_app::machining2d::PassStart>,
 ) {
     if tab == SEC_HEIGHTS {
         orientation_editor(ui, u, tilt);
@@ -64,10 +66,22 @@ pub(super) fn roughing2d_pane(
         if optimal_load.is_none() {
             prop_row(ui, "Stepover", |ui| num(ui, u, stepover));
         }
+        // #3316: the shared pass-order row; the kinds that own it pass it.
+        if let Some(s) = pass_start {
+            super::pass_start_row::pass_start_row(ui, tag, s);
+            // #3355: the Trochoidal loops have no ring order; said by name.
+            if trochoidal && *s != camcraft_app::machining2d::PassStart::Auto {
+                consequence(ui, super::pass_start_row::TROCH_PASS_START_REFUSED);
+            }
+        }
         prop_row(ui, "Stock to leave", |ui| num(ui, u, stock_to_leave));
         arc_turn_rows(ui, u, "Arc turns at corners", arc.0, arc.1);
         if trochoidal && *arc.0 {
             consequence(ui, "arc turns are not available with the Trochoidal method: the operation is refused");
+        }
+        corner_relief_rows(ui, world, op_ctx, tag, corner_relief);
+        if trochoidal && !corner_relief.is_off() {
+            consequence(ui, "corner relief is not available with the Trochoidal method: the operation is refused");
         }
         match optimal_load {
             Some(m) => super::load_field::optimal_load_field(ui, m),
@@ -81,7 +95,14 @@ pub(super) fn roughing2d_pane(
             adaptive_troch_passes(ui, u, t);
         }
     } else if tab == SEC_LEADS {
-        lead_page::leads_tab(ui, u, tag, Some((entry, helix_radius)), links);
+        // #3748: the entry advice of the ring twin (2D Offset); the
+        // Adaptive twin (an optimal load) has no Arc entry from the air.
+        let start = pass_start.as_deref().copied().filter(|_| optimal_load.is_none()).unwrap_or_default();
+        lead_page::leads_tab_with_retract(ui, u, tag, Some((entry, helix_radius)), links, retract_z.is_some(), start);
+        // #3745: an Inside or Outside pass enters outside the stock edge.
+        if let Some(s) = pass_start.as_deref() {
+            super::approach_page::approach_distance_group(ui, u, *s, &mut links.approach);
+        }
     } else if tab == SEC_FEEDS {
         prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
         if let Some((m, t)) = troch
@@ -128,12 +149,18 @@ fn adaptive_troch_passes(ui: &mut Ui, u: Unit, t: &mut camcraft_app::machining2d
 /// while it is on - the radius, `Tool radius` (the `None` every earlier
 /// file holds) or a set value the generator bounds by the tool radius.
 pub(super) fn arc_turn_rows(ui: &mut Ui, u: Unit, label: &str, on: &mut bool, radius: &mut Option<f64>) {
+    arc_turn_rows_auto(ui, u, (label, "Arc radius = tool radius"), on, radius);
+}
+
+/// [`arc_turn_rows`] with the name of what no radius means (#1759: a
+/// Face turns on half the row spacing, not on the tool radius).
+pub(super) fn arc_turn_rows_auto(ui: &mut Ui, u: Unit, (label, auto_label): (&str, &str), on: &mut bool, radius: &mut Option<f64>) {
     check_row(ui, label, on);
     if !*on {
         return;
     }
     let mut auto = radius.is_none();
-    check_row(ui, "Arc radius = tool radius", &mut auto);
+    check_row(ui, auto_label, &mut auto);
     match (auto, radius.as_mut()) {
         (true, _) => *radius = None,
         (false, Some(r)) => prop_row(ui, "Arc radius", |ui| num(ui, u, r)),
@@ -146,6 +173,63 @@ pub(super) fn arc_turn_rows(ui: &mut Ui, u: Unit, label: &str, on: &mut bool, ra
 /// The radius `arc_turn_rows` seeds when the user leaves `Tool radius`,
 /// mm: small enough for the common end mills.
 const ARC_RADIUS_SEED: f64 = 0.5;
+
+const RELIEF_KINDS: [&str; 3] = ["None", "Dogbone", "T-bone"];
+const TBONE_DIRS: [&str; 4] = ["Long edge", "Short edge", "Horizontal", "Vertical"];
+
+/// Corner relief controls (#2400) shared by Pocket, 2D Adaptive, and 2D Offset.
+/// A router option (#2410): drawn when the operation's machine offers it,
+/// and always when the operation already states a relief (never hidden).
+pub(super) fn corner_relief_rows(
+    ui: &mut Ui,
+    world: &flecs_ecs::prelude::World,
+    op_ctx: Option<&str>,
+    tag: &str,
+    relief: &mut camcraft_app::machining2d::CornerRelief,
+) {
+    use camcraft_app::machining2d::{CornerReliefKind, TBoneDirection};
+    use camcraft_app::router_offer::{offers, RouterOption};
+    if relief.is_off() && !offers(world, op_ctx, RouterOption::CornerRelief) {
+        return;
+    }
+    let before = match relief.kind {
+        CornerReliefKind::None => 0,
+        CornerReliefKind::Dogbone => 1,
+        CornerReliefKind::TBone => 2,
+    };
+    let mut idx = before;
+    let id_kind = format!("{tag}_corner_relief");
+    prop_row(ui, "Corner relief", |ui| combo(ui, &id_kind, &mut idx, &RELIEF_KINDS));
+    if idx != before {
+        relief.kind = match idx {
+            1 => CornerReliefKind::Dogbone,
+            2 => CornerReliefKind::TBone,
+            _ => CornerReliefKind::None,
+        };
+    }
+    if relief.kind == CornerReliefKind::TBone {
+        let d_before = match relief.tbone_direction {
+            TBoneDirection::LongEdge => 0,
+            TBoneDirection::ShortEdge => 1,
+            TBoneDirection::Horizontal => 2,
+            TBoneDirection::Vertical => 3,
+        };
+        let mut d_idx = d_before;
+        let id_dir = format!("{tag}_tbone_dir");
+        prop_row(ui, "T-bone direction", |ui| combo(ui, &id_dir, &mut d_idx, &TBONE_DIRS));
+        if d_idx != d_before {
+            relief.tbone_direction = match d_idx {
+                1 => TBoneDirection::ShortEdge,
+                2 => TBoneDirection::Horizontal,
+                3 => TBoneDirection::Vertical,
+                _ => TBoneDirection::LongEdge,
+            };
+        }
+    }
+    if !relief.overrides.is_empty() {
+        hint(ui, &format!("{} per-corner overrides active", relief.overrides.len()));
+    }
+}
 
 /// The names of 2D Adaptive's Method combo, in the combo's order
 /// (`AdaptiveMethod::ALL`).
@@ -213,6 +297,7 @@ pub(super) fn swarf_editor(
     u: Unit,
     tab: usize,
     tolerance: &mut f64,
+    chord_tolerance: &mut Option<f64>,
     stepover: &mut Option<f64>,
     clearance_z: &mut Height,
     retract_z: &mut Option<Height>,
@@ -239,7 +324,7 @@ pub(super) fn swarf_editor(
         auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", (24.0 * tolerance.max(1e-9)).sqrt(), |ui, s| {
             num(ui, u, s)
         });
-        hint(ui, "Auto: from tolerance and tool by the scallop law, across the ruling. Stated: spacing ACROSS the ruling; along it the lines never part - the surface's own direction spaces them");
+        hint(ui, "Auto: from cusp height and tool by the scallop law, across the ruling. Stated: spacing ACROSS the ruling; along it the lines never part - the surface's own direction spaces them");
         // The ladder's rung count, the rung-count law: a plain number
         // clamped into the generator's named range at the draft, so
         // no panel edit ever holds a 0 or a 9. Named "Pass count" - a
@@ -249,11 +334,13 @@ pub(super) fn swarf_editor(
             let mut n = f64::from(*passes);
             prop_row(ui, "Pass count", |ui| num_plain(ui, &mut n));
             *passes = n.clamp(1.0, 4.0).round() as u32;
-            hint(ui, "coarse-to-fine runs: each rough pass relaxes the tolerance fourfold (and doubles the spacing), the last cuts to the value set below");
+            hint(ui, "coarse-to-fine runs: each rough pass relaxes the cusp height fourfold (and doubles the spacing), the last cuts to the value set below");
         }
         axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
-        prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-        hint(ui, "the finish budget: lines are spaced from it, so the cusp along the flank stays within it");
+        prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+        hint(ui, "surface finish: the highest ridge left between adjacent passes, by the scallop law. Lines are spaced from it, so the cusp along the flank stays within it");
+        auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", *tolerance * 0.25, |ui, c| num(ui, u, c));
+        hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
     }
     if tab == SEC_FEEDS {
         prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
@@ -275,6 +362,7 @@ pub(super) fn rotary_editor(
     u: Unit,
     tab: usize,
     tolerance: &mut f64,
+    chord_tolerance: &mut Option<f64>,
     stepover: Option<&mut Option<f64>>,
     clearance_z: &mut Height,
     retract_z: &mut Option<Height>,
@@ -286,6 +374,7 @@ pub(super) fn rotary_editor(
     lead_deg: &mut f64,
     lag_deg: &mut f64,
     max_tilt_deg: &mut f64,
+    stated_axis: &mut Option<[f64; 3]>,
 ) {
     if tab == SEC_HEIGHTS {
         height_editor(ui, "Clearance Z", world, setup, clearance_z, "rotary.clearance");
@@ -297,15 +386,20 @@ pub(super) fn rotary_editor(
         });
     }
     if tab == SEC_PASSES {
+        // #2772: the op's own stated rotation axis, above the pose
+        // trio it stands in for.
+        rotary_stated_axis_editor(ui, stated_axis);
         if let Some(stepover) = stepover {
             auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", (24.0 * tolerance.max(1e-9)).sqrt(), |ui, s| {
                 num(ui, u, s)
             });
-            hint(ui, "Auto: from tolerance and tool by the scallop law, around the turn. Stated: spacing AROUND the turn; along the axis the lines never part - the cylinder's own direction spaces them");
+            hint(ui, "Auto: from cusp height and tool by the scallop law, around the turn. Stated: spacing AROUND the turn; along the axis the lines never part - the cylinder's own direction spaces them");
         }
         rotary_axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
-        prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-        hint(ui, "the finish budget: stations and lines follow from it, so the cusp under the ball stays within it");
+        prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+        hint(ui, "surface finish: the highest ridge left between adjacent passes, by the scallop law. Stations and lines follow from it, so the cusp under the ball stays within it");
+        auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", *tolerance * 0.25, |ui, c| num(ui, u, c));
+        hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
     }
     if tab == SEC_FEEDS {
         prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
@@ -325,4 +419,28 @@ pub(super) fn rotary_axis_editor(ui: &mut Ui, lead_deg: &mut f64, lag_deg: &mut 
     hint(ui, "lean across the feed (side tilt), off the radial - clears the wall the tool has just cut");
     prop_row(ui, "Max tilt", |ui| num_unit(ui, max_tilt_deg, "°"));
     hint(ui, "the cone the spindle may open from the radial; where the stance demands more, the lean folds onto the cone's edge");
+}
+
+/// The stated rotation axis (#2772): a group armed by a checkbox and
+/// three direction numbers - a RATIO, never unit-scaled (the machine
+/// file's own law for its `axis` vector), through the setup's work
+/// offset origin. It writes the draft, so the existing
+/// EditOperationParams commit path makes the edit undoable. Absent
+/// follows the machine's stated rotary line; only when nothing is
+/// stated does the model's fit run - the resolver's own order
+/// (`rotary_stated::lines_of`). The panel never judges; the
+/// resolver's disagreement refusal owns the door.
+pub(super) fn rotary_stated_axis_editor(ui: &mut Ui, v: &mut Option<[f64; 3]>) {
+    let mut armed = v.is_some();
+    let g = group(ui, "Stated rotation axis", Some(&mut armed), |ui| {
+        if let Some(a) = v.as_mut() {
+            prop_row(ui, "Direction X", |ui| num_unit(ui, &mut a[0], ""));
+            prop_row(ui, "Direction Y", |ui| num_unit(ui, &mut a[1], ""));
+            prop_row(ui, "Direction Z", |ui| num_unit(ui, &mut a[2], ""));
+        }
+    });
+    if g.toggled {
+        *v = armed.then_some([1.0, 0.0, 0.0]);
+    }
+    hint(ui, "a direction through the work offset origin; absent: the machine's stated rotary line, else fitted from the model - a line the model's faces disagree with refuses by name");
 }

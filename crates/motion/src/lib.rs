@@ -24,11 +24,15 @@ extern crate self as camcraft_motion;
 
 pub mod stock_top_frame;
 pub mod approach;
+pub mod path_picks;
 pub mod drilling;
 pub mod break_through;
 pub mod entry;
 pub mod entry_arc;
+// #4720: where a vertical descent changes from rapid to feed.
+pub mod feed_start;
 pub mod links;
+pub mod kernel_emit;
 // #1558: a zig-zag ramp flown as the ring's own helical arcs.
 pub mod ring_zig;
 #[cfg(test)]
@@ -39,6 +43,11 @@ pub mod machining2d;
 pub mod machining3d;
 pub mod plunge_law;
 pub mod plasma;
+// #1883: the 2D sheet kernel shared by plasma, wire EDM and waterjet.
+pub mod sheet;
+pub mod waterjet;
+// #4081: the laser profile, on the waterjet generator under its own voice.
+pub mod laser;
 pub mod wire_edm;
 pub mod probing;
 // #541: sinker EDM burn to depth.
@@ -62,6 +71,8 @@ pub mod sinker_wear;
 pub mod sinker_orbit;
 // #545: sinker EDM side burning by a lateral electrode move.
 pub mod sinker_side;
+// #3333: the start and exit picks of the sinker kinds.
+pub mod sinker_picks;
 pub mod quality;
 pub mod multiaxis;
 pub mod turning;
@@ -71,3 +82,6 @@ pub use camcraft_geometry::{geo2d, geometry};
 pub use camcraft_geometry::geometry::{stock, units};
 pub use camcraft_sim::{fixture, stock_sim, verify};
 pub use camcraft_tools::tools;
+/// #4055: the path kernel (record RECOMMENDED.md `## #4024`);
+/// the app reaches it through this re-export, with no direct edge.
+pub use camcraft_pathkernel as pathkernel;

@@ -34,6 +34,7 @@ wrong, and usually what to do about it.
 | `post blocked - <operation>: <n> warning(s): ...` | The operation's own checks found something unsafe. | Read the warnings. The flagged moves are marked in the viewport; fix the setting or geometry they name. |
 | `gouge: program cuts below the model ...` | Simulating the whole program found material removed from the part. | Use **Simulate** and **Deviate** to find where, then fix the operation that cuts there. |
 | `... - fix the tool before posting` | An operation's tool is missing or cannot cut that kind of operation. | Pick a suitable tool on the operation's Geometry tab. |
+| `... violates 'Do not touch' ...` | A generated or modified toolpath brings the flutes, shank or holder closer than the stated clearance to a protected face or edge. | Increase clearance room, retract height or machining boundaries and regenerate; the post blocks NC output until clear. |
 
 A machine-limit refusal names the axis or setting and the limit the
 mounted machine states. Either the program really is outside the machine's
@@ -49,6 +50,10 @@ For a message that is not in this table, look it up by what you see on the
 The table quotes the identifying part of each message. The full message
 also gives the operation, dimensions or picked geometry.
 
+An operation that is refused for a bad number names the field and its
+rule, for example "stepdown must be greater than 0 (got -3)". Correct the
+named field.
+
 | The message says | What it means | What to do |
 |---|---|---|
 | `the open area is too narrow for the ... tool and ... stock to leave at every level` | 3D Pocket has no cutter-centre space after tool clearance and allowance. | Use a smaller tool, review the allowance, or pick a larger machinable area. |
@@ -61,6 +66,8 @@ also gives the operation, dimensions or picked geometry.
 | A stock-edge Contour cannot determine its side | Inside/Outside needs stock beside the run; Auto needs a part on one consistent side at every cut level. | Check the source and Side. A stock run is offset by tool radius plus allowance, not cut on its centreline. |
 | A 3D Pocket names a shank or holder at Bottom Z | A wider tool band reaches material at the requested depth; contact is also refused. | Raise **Bottom of Part Z** or use a longer-reaching tool. This conservative check does not credit lateral room or previous cuts. |
 | Bore needs more than 4,096 rings | The hole/tool combination exceeds the bounded ring plan. | Check the hole dimensions and use a suitable larger cutter. |
+| `the ... mm hole at (...) is too wide for one helix with a ... mm cutter` | A Helical Bore hole is wider than one helix clears to the centre: twice the tool diameter for a flat end mill. A core would stay at the floor, or come loose in a through hole. | Use the Rings strategy or a larger tool. |
+| `the helix in the ... mm hole at (...) descends at ... deg, steeper than 15 deg` | A Helical Bore hole is only a little wider than the tool, so one turn of the helix is short and the helix descends almost as a plunge. | Set the stepdown (the helix pitch) to the value that the message gives, or use the Rings strategy. |
 | `Side Auto cannot tell which side of the picked ring holds the material at Z ...` | Auto read the part at the ring's own level and the two levels disagree, or material is on both sides. | Set **Side** to Inside or Outside yourself. |
 | `the picked ring at (x, y) meets its wall at no level below the part top Z ...` | The chosen side of a picked Contour ring stands in the part at every level, so the cutter would cut only air at the top. | If the ring bounds a hole, set Side to Inside; otherwise check the tool containment. |
 | `bore (G86) requires a spindle stop before rapid retract - expanded boring is not supported by this post` | A Drill with the **Bore** cycle on Heidenhain, TinyG or Carvera, which cannot stop the spindle before the retract. | Use another post or another cycle. Ordinary drilling still posts. |
@@ -70,6 +77,9 @@ also gives the operation, dimensions or picked geometry.
 | A STEP curve subdivision is refused | An edge or swept generator is discontinuous, non-finite or exceeds the evaluation budget. | Repair or re-export the STEP geometry. The refusal names the edge or face; do not increase tolerances to hide a discontinuity. |
 | `model '...' was imported incomplete` | A STEP closed shell meshes open, so its missing walls prevent a trusted gouge check. Every operation on it is refused at the post. | Re-export a sound model or import an STL. A larger facet budget is not a repair for missing walls. |
 | `mesh may have nested or overlapping shells` | An inward mesh shell can describe a cavity, so automatic orientation is ambiguous. | Re-export separate non-overlapping solids. Isolated closed inward STL and OBJ solids are corrected at import, with a note. |
+| `'Do not touch' item ... is also in the operation's machining selection` | The same face, patch or edge chain was placed in both the cutting selection and **Do not touch**. | Remove the conflicting item from one list. |
+| `cannot cut clear of protected 'Do not touch' ...: no safe cutting room remains` | Subtracting full-tool keep-out volumes around protected faces or edges leaves no room to machine. | Reduce **Clearance**, pick a smaller tool/holder, or shrink the protected area. |
+| `... - the 'Do not touch' keep-out of ... takes part of the region` | On 2D Adaptive, the area left clear of the protected items is too narrow for the method (for Trochoidal: no single channel for the lanes). | Use **Method = Spiral**, reduce **Clearance**, or shrink the protected area. |
 
 For a reduced-fidelity model, Cross Drill checks include the model's
 excess in entry, reach, holder and part clearances. A refusal means those

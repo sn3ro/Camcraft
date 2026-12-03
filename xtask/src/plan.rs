@@ -16,13 +16,18 @@ pub const SLOW_BINARIES: &[&str] = &[
 ];
 /// Crate dirs in dependency order. kernel builds a C chain (truck dev-dep) and its debug suites take
 /// about 3 min: batch runs them since #1702, so the post-merge gate finds a kernel failure before a cut.
-pub const BATCH_CRATES: &[&str] = &["geometry", "kernel", "cl", "tools", "post", "sim", "motion", "app"];
+pub const BATCH_CRATES: &[&str] = &[
+    "geometry", "pathkernel", "kernel", "cl", "gcode", "tools", "post", "sim", "simview", "motion", "app", "gpu", "ui-kit",
+];
 pub const ALL_CRATES: &[&str] = &[
-    "geometry", "kernel", "cl", "tools", "post", "sim", "motion", "app", "ui",
+    "geometry", "pathkernel", "kernel", "cl", "gcode", "tools", "post", "sim", "simview", "motion", "app", "gpu", "ui-kit",
+    "ui",
 ];
 /// A touch to a shared crate (or the workspace manifest) makes quick a batch.
 pub const SHARED: &[&str] = &["geometry", "cl"];
-pub const CLIPPY: &[&str] = &["geometry", "cl", "tools", "post", "sim", "motion", "app", "ui"];
+pub const CLIPPY: &[&str] = &[
+    "geometry", "pathkernel", "cl", "gcode", "tools", "post", "sim", "simview", "motion", "app", "gpu", "ui-kit", "ui",
+];
 pub const J: &str = "6";
 pub const T: &str = "--test-threads=6";
 
@@ -36,6 +41,9 @@ pub struct Step {
     /// A known-fail check (`known_fail`): the step is ok only when libtest reports this test as FAILED by
     /// its pinned assert.
     pub expect_fail: Option<crate::known_fail::KnownFail>,
+    /// The site tests (#4133): not a cargo command; `site_step::execute` runs it, and a missing tool
+    /// gives the row that this says.
+    pub site: Option<crate::site_step::Missing>,
 }
 
 impl Step {
@@ -45,6 +53,7 @@ impl Step {
             args: args.iter().map(|a| (*a).to_string()).collect(),
             in_ui: dir == "ui",
             expect_fail: None,
+            site: None,
         }
     }
     pub fn with(mut self, more: &[String]) -> Step {
@@ -173,7 +182,7 @@ pub fn clippy() -> Step {
 pub fn batch(root: &Path) -> Plan {
     let mut plan = Plan::default();
     plan.notes.push(format!(
-        "batch: debug suites (kernel included) minus SLOW_BINARIES ({}), ui, clippy",
+        "batch: debug suites (kernel included) minus SLOW_BINARIES ({}), ui, clippy, site tests (a missing tool is a SKIP row)",
         SLOW_BINARIES.join(", ")
     ));
     plan.notes.push("per-crate prebuilds (--no-run), then one step for each test target in parallel lanes (#1941, #2727)".into());
@@ -183,28 +192,31 @@ pub fn batch(root: &Path) -> Plan {
     plan.steps.extend(run_suites(root, BATCH_CRATES, true));
     plan.steps.extend(run_suites(root, &["ui"], false));
     plan.steps.push(clippy());
+    plan.steps.push(crate::site_step::step(crate::site_step::Missing::Skip));
     plan
 }
 
 /// Crate dirs whose `#[ignore]`d tests run in release (the heavy lanes).
 pub const HEAVY_CRATES: &[&str] = &["kernel", "motion", "app"];
 
-/// True when the integration binary `b` can hold an `#[ignore]`d test: its source text names `ignore`, or it
-/// pulls in other files (`mod x;`, `include!`, `#[path]`) the entry file does not show. A binary with no
-/// ignored test has nothing for a heavy step to run, so it gets none (526 steps otherwise, one cargo
-/// start each); the test `heavy_steps_skip_only_binaries_without_ignored_tests` pins that no binary is
-/// skipped by mistake. Unreadable source counts as heavy: the gate never drops a binary by accident.
+/// True when the integration binary `b` can hold an `#[ignore]`d test. The entry file and each module
+/// file it declares are read (`suites::sources`), for a flat suite (`tests/<b>.rs`) and a directory suite
+/// (`tests/<b>/main.rs`) alike (#3186, #3706). A file that names `ignore`, or pulls in files the module
+/// walk does not follow (`include!`, `#[path]`, `#[cfg_attr(.., path = ..)]`), makes the binary heavy.
+/// A binary with no ignored test has nothing for a heavy step to run, so it gets none (one cargo start
+/// each); the test `heavy_steps_skip_only_binaries_without_ignored_tests` pins that no binary is skipped
+/// by mistake. Unreadable source, a module walk error, a declared module whose file is absent, or a `mod`
+/// token the walk could not read counts as heavy: the gate never drops a binary by accident.
 fn may_run_ignored(root: &Path, d: &str, b: &str) -> bool {
     let entry = crate::suites::entry(root, d, b);
-    let Ok(text) = std::fs::read_to_string(&entry) else { return true };
-    if text.contains("ignore") || text.contains("include!") || text.contains("#[path") {
+    let Ok(path_attr) = crate::scan::re(r"#\s*!?\s*\[\s*(?:path\b|cfg_attr\b[^\]]*\bpath\s*=)") else {
         return true;
-    }
-    text.lines().any(|l| {
-        let t = l.trim_start();
-        let t = t.strip_prefix("pub ").unwrap_or(t);
-        t.starts_with("mod ") && t.trim_end().ends_with(';')
-    })
+    };
+    let heavy_text = |t: &str| t.contains("ignore") || t.contains("include!") || path_attr.is_match(t);
+    let Ok((sources, missing)) = crate::suites::sources_and_missing(&entry) else { return true };
+    missing > 0
+        || sources.is_empty()
+        || sources.iter().any(|s| std::fs::read_to_string(&s.path).map_or(true, |t| heavy_text(&t)))
 }
 
 /// The heavy lanes as one step for each test target (#1714): one release build of the heavy crates
@@ -281,7 +293,7 @@ pub fn release(root: &Path) -> Plan {
 pub fn release_with(root: &Path, snapshots: bool) -> Plan {
     let mut plan = Plan::default();
     plan.notes.push(
-        "release: prebuild both profiles, then heavy targets before debug suites; each phase runs a longest-first shared queue, then ui, clippy and lanes::ISOLATED targets alone"
+        "release: prebuild both profiles, then heavy targets before debug suites; each phase runs a longest-first shared queue, then ui, clippy and lanes::ISOLATED targets alone; site tests (a missing tool is a FAIL row)"
             .into(),
     );
     if !snapshots {
@@ -300,6 +312,7 @@ pub fn release_with(root: &Path, snapshots: bool) -> Plan {
     plan.steps.extend(run_suites(root, &non_ui, false));
     plan.steps.extend(run_suites(root, &["ui"], false));
     plan.steps.push(clippy());
+    plan.steps.push(crate::site_step::step(crate::site_step::Missing::Fail));
     if !snapshots {
         return plan;
     }

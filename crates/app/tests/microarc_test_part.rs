@@ -30,6 +30,9 @@ use camcraft_app::tools::{Tool, catalog};
 use flecs_ecs::prelude::World;
 use std::path::{Path, PathBuf};
 
+#[path = "microarc_test_part/document_post.rs"]
+mod document_post;
+
 const IN: f64 = 25.4;
 /// 3/4" bar, 1.5" sticking out of the chuck.
 const R: f64 = 0.375 * IN;
@@ -98,11 +101,12 @@ fn flat(tilt: Option<Tilt>) -> OpParams {
         plunge_feed: 4.0 * IN,
         climb: true,
         entry: Entry3D::Plunge,
-        helix_radius: 1.0,
+        helix_radius: 1.0, blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         tilt,
         extend_start: 0.0,
         extend_end: 0.0,
+        picks: Default::default(),
     }
 }
 
@@ -125,11 +129,12 @@ fn cross() -> OpParams {
         plunge_feed: 2.0 * IN,
         climb: true,
         entry: Entry3D::Plunge,
-        helix_radius: 0.5,
+        helix_radius: 0.5, blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         tilt: None,
         extend_start: 0.0,
         extend_end: 0.0,
+        picks: Default::default(),
     }
 }
 
@@ -226,17 +231,24 @@ fn wrap_world() -> World {
     let mut h = History::default();
     let wrap = OpParams::RotaryParallel {
         tolerance: 0.5,
+        chord_tolerance: None,
         stepover: Some(3.0),
         clearance_z: Height::fixed(R + 0.5 * IN),
         retract_z: None,
         top_z: Height::fixed(R),
         bottom_z: Height::fixed(-R),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 8.0 * IN,
         plunge_feed: 2.0 * IN,
         climb: true,
         lead_deg: 0.0,
         lag_deg: 0.0,
         max_tilt_deg: 60.0,
+        stated_axis: None,
+        picks: Default::default(),
     };
     let ball = tool("BN-0600", 0.125, 8000.0, 8.0 * IN);
     h.execute(&world, ok(AddTool::new(&world, "BN 1/8", ball), "ball"));

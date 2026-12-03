@@ -7,6 +7,7 @@
 //! like every other command, a bad file is a refusal at the front
 //! door, never a half-written setup.
 
+use flecs_ecs::core::EntityViewGet;
 use flecs_ecs::prelude::World;
 
 use crate::commands::{Command, CommandError};
@@ -33,6 +34,17 @@ impl LoadMachine {
                 "machine states a limit that cannot be meant".to_owned(),
             ));
         }
+        let kind = machine::kind(machine.as_ref());
+        if kind != machine::Kind::Mill {
+            for (setup, entity) in crate::setup::setups(world) {
+                let follows = entity.entity_view(world).try_get::<&crate::schema::SetupDef>(
+                    |def| def.machine.is_none() && def.part_in_spindle.is_some(),
+                );
+                if follows == Some(true) {
+                    return Err(super::setup_mount::spindle_mode_mount_error(&setup, kind));
+                }
+            }
+        }
         let prev = machine::document_of(world);
         if prev.0 == path && prev.1 == machine {
             return Err(CommandError::Invalid(if machine.is_none() {
@@ -51,7 +63,7 @@ impl LoadMachine {
     /// the file: a machine that loads from nowhere is the silent wrong
     /// answer wearing a setup change.
     pub fn from_file(world: &World, path: &std::path::Path) -> Result<Self, CommandError> {
-        let text = std::fs::read_to_string(path)
+        let text = crate::session_files::read_machine(path)
             .map_err(|e| CommandError::Invalid(format!("machine file {}: {e}", path.display())))?;
         let m = crate::machine::parse_mch(&text).map_err(|e| CommandError::Invalid(format!("{}: {e}", path.display())))?;
         Self::new(world, path.display().to_string(), Some(m))

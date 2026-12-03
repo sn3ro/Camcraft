@@ -15,6 +15,7 @@ minimumRevision = 1;
 extension = "nc";
 setCodePage = "utf-8";
 capabilities = 1; // reference contract: integer feature mask (bit 1 = milling)
+axisInversion = true; // verified on the engine's mirrored stream for a flipped WCS X/Y and an inverted machine X/Y (#2475): trace equivalence test + golden
 coolantModes = true; // reads PARAM Coolant (#112/#150): the engine refuses non-Flood ops for a post without it
 afterModes = true; // reads PARAM AfterOperation (#110): the engine refuses a stop or home ask for a post without it
 workOffsetIndex = true; // reads PARAM WorkOffset as the 1-based offset number (#931)
@@ -56,6 +57,21 @@ declaredOptions = {
     default: "G28",
   },
   useRadiusArcs: { type: "boolean", title: "Use radius (R) arcs", group: "Cycles & arcs", description: "Write R word instead of I/J/K arc centers", default: false },
+  // #4569: a G84 block without H leaves the tapping mode to a control
+  // parameter, and the mode decides what F means. The post cannot read
+  // that parameter, so the user states it, or every G84 is refused.
+  tapMode: {
+    type: "enum",
+    title: "G84 tapping mode",
+    group: "Cycles & arcs",
+    description: "The tapping mode that the control parameter selects for a G84 block without H. Not stated: G84 is refused",
+    choices: [
+      { id: "unstated", title: "Not stated (G84 refused)" },
+      { id: "asynchronous", title: "Asynchronous (F = feed per minute)" },
+      { id: "synchronous", title: "Synchronous (F = thread pitch)" },
+    ],
+    default: "unstated",
+  },
 };
 millSpindleReverse = true; // reads PARAM MillSpindle (#988, #1411): M4 for a left-hand-cut mill; the engine refuses a reverse mill spindle for a post without it
 
@@ -87,6 +103,7 @@ var setupNext = null;      // #1647: null means no marker; a cleaned name may be
 var homedAt = -1;          // linesWritten() just after a trip home (#504): onClose skips its own home when nothing followed
 var coolantOp = "";        // the section's OperationName, for refusals (#150)
 var sectionOpen = false;   // preamble written (a legacy .cl carries no SECTION)
+var wcsFlip = "";          // #1649: the flipped WCS axes ("X", "Y", "XY") - the engine mirrored the section
 var smoothTol = 0;          // #616: the section's PARAM Smoothing, mm (0: none asked)
 var smoothMode = "";        // #616: "finish" or "rough"
 var smoothActive = false;   // #616: this section wrote its smoothing words
@@ -125,14 +142,66 @@ function fu(v) { return pt(fn(v)); }  // a length word, with its point
 function fa(v) { return pt(has(v) ? trimNum(Number(v).toFixed(3)) : "0"); }  // angle (deg) at 3 decimals with point
 function ff(v) {  // a feed: whole mm/min, or in/min at two decimals
   if (!(has(v) && v > 0)) return "0";
-  return inch ? trimNum((v / 25.4).toFixed(2)) : String(Math.round(v));
+  // #3690: a whole inch F without a point can use 0.01 in/min units.
+  // MAZATROL MATRIX EIA/ISO programming manual, sections 7-2 and 7-3.
+  return pt(inch ? trimNum((v / 25.4).toFixed(2)) : String(Math.round(v)));
 }
 function eps() { return inch ? "0.0001" : "0.001"; } // one output step, the probe checks' band
 function ni(v) { return has(v) ? String(Math.round(v)) : "0"; }
 function w(letter, v) { return has(v) ? letter + fu(v) : ""; }
 function fw(v) { return has(v) ? "F" + ff(v) : ""; }
+// #3699: a tap feed is pitch x rpm, kept at 0.001 mm/min by the stream, and
+// the control cuts the pitch F / S. G84 writes the feed at three mm or four
+// inch decimals, with its point; a tap whose written F and S do not hold
+// the pitch to 0.01 percent is refused by name.
+function tapFeed(v) { return pt(fn(v)); }
+function tapPitchHolds(feed) {
+  var speed = Math.round(sRpm);
+  var written = Number(fn(feed)) * (inch ? 25.4 : 1);
+  var want = sRpm > 0 ? feed / sRpm : 0;
+  var got = speed > 0 ? written / speed : 0;
+  if (!(want > 0 && Math.abs(got - want) / want <= 1e-4)) {
+    msg("canned cycle G84 (tap)" + (coolantOp ? " in operation " + coolantOp : "") + " feed " + feed + " mm/min at " + sRpm +
+      " rpm posts as F" + tapFeed(feed) + " S" + speed + " - refused: the written pitch differs by more than 0.01 percent");
+    return false;
+  }
+  return true;
+}
+// #4569: a G84 block without H leaves the tapping mode to a control
+// parameter. Asynchronous tapping reads F as the feed per minute; the
+// synchronous mode reads F as the thread pitch. The program states the
+// mode by the tapMode option, or the tap is refused by name.
+function tapMode() {
+  var m = optStr("tapMode", "unstated");
+  return m === "asynchronous" || m === "synchronous" ? m : "";
+}
+// The thread pitch F / S of a synchronous tap: mm at four decimals, or
+// inch at six, with its point.
+function tapPitch(feed) {
+  var mm = sRpm > 0 ? feed / sRpm : 0;
+  return pt(trimNum(Number(inch ? mm / 25.4 : mm).toFixed(inch ? 6 : 4)));
+}
+function tapPitchFits(feed) {
+  var want = sRpm > 0 ? feed / sRpm : 0;
+  var got = Number(tapPitch(feed)) * (inch ? 25.4 : 1);
+  if (!(want > 0 && got > 0 && Math.abs(got - want) / want <= 1e-4)) {
+    msg("canned cycle G84 (tap)" + (coolantOp ? " in operation " + coolantOp : "") + " pitch " + want + " mm posts as F" +
+      tapPitch(feed) + " - refused: the written pitch differs by more than 0.01 percent");
+    return false;
+  }
+  return true;
+}
+function tapModeKnown() {
+  if (tapMode()) return true;
+  msg("canned cycle G84 (tap)" + (coolantOp ? " in operation " + coolantOp : "") +
+    " - refused: the Mazak G84 tapping mode is not established. Without H, a control parameter selects" +
+    " if F is the feed per minute or the thread pitch; set the post option tapMode to the mode of the control");
+  return false;
+}
+function tapWord(feed) { return "F" + (tapMode() === "synchronous" ? tapPitch(feed) : tapFeed(feed)); }
 var seqNum = 0;
 var seqNextForce = false;
+var usedBlockNumbers = {};
 var secStarted = 0;
 var safeRetractRefused = false;
 function optBool(k, def) {
@@ -145,8 +214,16 @@ function optStr(k, def) {
   return typeof postOptions !== "undefined" && postOptions && typeof postOptions[k] === "string" ? postOptions[k] : def;
 }
 function nextSeq() {
-  if (seqNum <= 0) seqNum = optInt("sequenceNumberStart", 10);
-  else seqNum += optInt("sequenceNumberIncrement", 10);
+  var increment = optInt("sequenceNumberIncrement", 10);
+  if (increment <= 0) throw new Error("sequence number increment must be positive");
+  var next = seqNum;
+  do {
+    var previous = next;
+    next = next <= 0 ? optInt("sequenceNumberStart", 10) : next + increment;
+    if (!isFinite(next) || next <= previous) throw new Error("cannot advance sequence number safely");
+  } while (usedBlockNumbers[next]);
+  seqNum = next;
+  usedBlockNumbers[seqNum] = true;
   return "N" + seqNum;
 }
 function isCommentOnly(a) {
@@ -212,20 +289,26 @@ function retractHome(xyToo) {
       return;
     }
     block(["G53", "G00", w("Z", machine.safeRetractZ)]);
+    zUp = true;
     return;
   }
   block(["G91", "G28", "Z0"]);
   if (xyToo) block(["G28", "X0", "Y0"]);
+  zUp = true;
 }
+// #4341: Z stands at its safe retract height (a Go home or a setup-change
+// lift); the next preamble opens the section and clears it.
+var zUp = false;
 function xyz(p) { return [wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ)]; }
 function wo(letter, v, o) { return has(v) ? letter + fu(v - o) : ""; }  // axis word, origin-relative
+function arcWord(k, v) { return wo(k, v, k === "X" ? orgX : (k === "Y" ? orgY : orgZ)); }  // #3442: a position word as written, for arcFate
 function msg(s) {  // counted warning where the host offers message()
   if (typeof message === "function") message(s); else writeln("; " + s);
 }
 
-// #1359 (from #1357): a cut needs a turning spindle. spindleOn is true
-// from the preamble's spindle start (S.. M3 / M4) to the next M5 (every
-// section end, and a touch probe's stop). A touch probe's section feeds
+// #1359 (from #1357): a cut needs a turning spindle. spindleStart holds
+// the preamble's M3 or M4 until the next M5 (every section end, and a
+// touch probe's stop). A touch probe's section feeds
 // its stylus with the spindle stopped on purpose: a section is a
 // probe's only when it states 0 rpm (#574) AND its tool is a touch
 // probe (PARAM ToolKind) - a cutter whose speed reads 0 is a stopped
@@ -233,12 +316,12 @@ function msg(s) {  // counted warning where the host offers message()
 // anywhere else is refused by name and not posted: a stream that states
 // no spindle speed would otherwise drag a stopped cutter through the
 // part. Once per program.
-var spindleOn = false;
+var spindleStart = "";
 var probeSection = false;
 var kindProbe = false;    // this section's PARAM ToolKind names a touch probe
 var spindleRefused = false;
 function spindleStopped(what) {  // true: refused, nothing is posted
-  if (spindleOn || probeSection) return false;
+  if (spindleStart || probeSection) return false;
   if (!spindleRefused) {
     spindleRefused = true;
     msg(what + " with the spindle stopped - no spindle start (S.. M3) precedes it; state the operation's spindle speed");
@@ -389,6 +472,8 @@ function joinDash(parts) {  // the non-empty parts, " - " between
   return a.join(" - ");
 }
 function note(s) { block(["(" + s + ")"]); }
+// Program notes use this dialect without truncating the stated bound.
+function onComment(s) { note(commentText(s)); }
 function commentParam(name, value) {
   if (name === "SetupName") setupName = clean(value);
   else if (name === "OperationName") opName = clean(value);
@@ -421,6 +506,18 @@ function unitBlock() {
   block([inch ? "G20" : "G21"]);
 }
 
+// The machine's inverted linear axes (#375): the engine has mirrored the
+// stream into the controller's frame, and the header says so, one note
+// for each axis. A standard machine lists none.
+function invertedNotes() {
+  var a = (typeof machine !== "undefined" && machine && machine.invertedAxes) || [];
+  var where = { X: "LEFT", Y: "TOWARD THE FRONT", Z: "DOWN" };
+  for (var i = 0; i < a.length; i++) {
+    var l = String(a[i]);
+    note("MACHINE " + l + "+ MOVES " + (where[l] || "THE OTHER WAY") + " - INVERTED AXIS");
+  }
+}
+
 function onOpen() {
   inch = typeof postOptions !== "undefined" && postOptions.Units === "inch";
   var nm = (typeof machine !== "undefined" && machine.name) || "CAMCRAFT";
@@ -428,6 +525,7 @@ function onOpen() {
   // #594: the machine name is user text - cleaned like every other
   // comment text, so `Tormach 770MX (ML)` never nests.
   rawBlock([oWord(), "(" + (progComment() || clean(nm) || "CAMCRAFT") + ")"]);
+  invertedNotes();
   writeHeaderExtras();
   unitBlock();
 }
@@ -495,6 +593,7 @@ function onParameter(name, value) {
   else if (name === "OriginX" && has(value)) orgX = Number(value);
   else if (name === "OriginY" && has(value)) orgY = Number(value);
   else if (name === "OriginZ" && has(value)) orgZ = Number(value);
+  else if (name === "WcsFlip") wcsFlip = String(value || "");
   else if (name === "WcsYaw" && has(value)) wcsYaw = Number(value);
   else if (name === "WcsRotationMode") wcsRotMode = String(value || "");
 }
@@ -548,7 +647,19 @@ function startPreamble() {
   // stopped before its first move, whatever the tool change did.
   var probeStop = spindleWait && !(sRpm > 0);
   opNotes();
-  block(["G17", "G90", wcsWord, "G40", "G49", "G80"]);
+  // #1649: the operator reads why every sign on a flipped axis is the other one.
+  if (wcsFlip) note("WCS " + wcsFlip.split("").join(" AND ") + " FLIPPED - PROGRAM MIRRORED");
+  // #4341: G49 moves Z to remove the length offset (MAZATROL MATRIX
+  // EIA/ISO programming manual, tool length offset cancel), and T M6
+  // follows. A later section first lifts Z by the safeRetract method,
+  // unless a Go home or a setup change already did. The G90 below ends
+  // the G28 retract's G91.
+  if (secStarted > 0 && !zUp) retractHome(false);
+  zUp = false;
+  // #4343: every F word is a feed per minute, so the preamble states G94.
+  // A control left in G95 (feed per revolution) by an earlier program or
+  // MDI would read F1200 as 1200 per revolution.
+  block(["G17", "G90", "G94", wcsWord, "G40", "G49", "G80"]);
   planeG = 17;              // the preamble states the plane
   if (toolWait) {
     if (secStarted > 0 && optBool("optionalStop", false)) block(["M1"]);
@@ -561,11 +672,11 @@ function startPreamble() {
   }
   secStarted += 1;
   if (spindleWait && sRpm > 0) {   // a touch probe (#173) states no spindle
-    block(["S" + ni(sRpm), spinRev ? "M4" : "M3"]);
-    spindleOn = true;
+    spindleStart = spinRev ? "M4" : "M3";
+    block(["S" + ni(sRpm), spindleStart]);
     spindleWait = false;
   }
-  if (probeStop) { block(["M5"]); spindleOn = false; }
+  if (probeStop) { block(["M5"]); spindleStart = ""; }
   probeSection = probeStop && kindProbe;
   // #995: a touch probe section starts no coolant, whatever its ask -
   // fluid on the stylus and the measured faces spoils the reading.
@@ -624,14 +735,14 @@ function endPreamble() {
   coolant = "";
   coolantAsk = "flood";      // the next section states its own ask
   block(["M5"]);
-  spindleOn = false;
+  spindleStart = "";
   probeSection = false;
   kindProbe = false;         // the next section states its own tool kind
   afterOp();
 }
 
 function onSection() { seatKnown = false; startPreamble(); }
-function onSectionEnd() { endPreamble(); hopZ = null; clearZ = null; }  // #1028, #1633: the next section states its own planes
+function onSectionEnd() { endPreamble(); wcsFlip = ""; hopZ = null; clearZ = null; }  // #1028, #1633: the next section states its own planes
 
 // ------------------------------------------------------------- motions
 // While a canned-cycle group is open its expanded hole chain is the
@@ -807,6 +918,9 @@ function emitArcWithRadius(p, g, fwd) {
 function onCircular() {
   startPreamble();
   compRefuse("an arc");
+  // #3442: an arc whose written ends coincide is no arc block (arcFate, PRELUDE).
+  var fate = arcFate(arcWord, arcIncOf(fu));  // #3474: I J K are increments from the start
+  if (fate !== "arc") { if (fate === "linear") onLinear(); return; }
   if (!tiltOk(properties) || chainCut()) return;
   if (spindleStopped("arc move " + (properties.CircularDirection === "CW" ? "G02" : "G03"))) return;
   var p = properties;
@@ -890,6 +1004,12 @@ function onCycle() {
     msg("canned cycle " + p.CycleType + " is not known to this post - refused, not posted as another cycle");
     return;
   }
+  // #4529: MAZATROL MATRIX EIA/ISO MC, H740PB0041E §13-2-17 (MEP154),
+  // shows an M03 restart at the return level. It does not show an M04 restart.
+  // Fail the post so the expanded bore moves cannot reach the output either.
+  if (g === "G86" && spindleStart === "M4") {
+    throw new Error(coolantWho() + "Mazak G86 (bore) does not support a reverse spindle (M4); the Matrix manual shows an M03 restart");
+  }
   // #1357: a canned cycle feeds at its own F word. Without one the
   // control drills at whatever feed was last modal (or alarms on a zero
   // feed), so a cycle the stream gives no positive feed is refused by name.
@@ -919,6 +1039,8 @@ function onCycle() {
     return;
   }
   if (spindleStopped("canned cycle " + g)) return;
+  if (g === "G84" && !tapModeKnown()) return;
+  if (g === "G84" && !(tapMode() === "synchronous" ? tapPitchFits(Number(p.FeedRate)) : tapPitchHolds(Number(p.FeedRate)))) return;
   if (!xyFirst(p.X, p.Y, p.R, false)) return;  // #1633: refused - the move is not written
   cycleSeat(p);
   var sig = g + "|" + p.Z + "|" + p.R + "|" + p.Q;
@@ -936,7 +1058,7 @@ function onCycle() {
       words.push(w("Q", p.Q));
     }
     if (ms > 0 && g !== "G73" && g !== "G84") words.push("P" + ms);
-    words.push(fw(p.FeedRate));
+    words.push(g === "G84" ? tapWord(Number(p.FeedRate)) : fw(p.FeedRate));
     block(words);
     cycleSig = sig;
   }
@@ -966,10 +1088,11 @@ function travelAxis(p) {  // where the target and the nominal trip differ most
   return d[0] >= d[1] && d[0] >= d[2] ? 0 : (d[1] >= d[2] ? 1 : 2);
 }
 function alarmUnless(cond, n, text) {  // alarm #3000=n unless cond holds
-  probeLabel += 1;
+  do { probeLabel += 1; } while (usedBlockNumbers[probeLabel]);
+  usedBlockNumbers[probeLabel] = true;
   block(["IF[" + cond + "]GOTO" + probeLabel]);
   block(["#3000=" + n + "(" + text + ")"]);
-  block(["N" + probeLabel]);
+  rawBlock(["N" + probeLabel]);
 }
 function minusU(expr, v) {  // expr - v, the sign folded into the operator
   var s = fn(v);  // macro-B text: a constant is not scaled by DPI (#1836)

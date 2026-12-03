@@ -105,6 +105,18 @@ pub enum Record {
     /// hooks is refused by name - a cut posted without its torch is
     /// a dry run at best, and a mill post's spindle words at worst.
     Torch(super::cnc_torch::TorchRec),
+    /// A THC lock or a named signal (#4583): opened before the next
+    /// motion record or closed after the previous one, inside a lit
+    /// torch span. A script without its hooks is refused by name.
+    Signal(super::cnc_signal::SignalRec),
+    /// The waterjet header of a section (#1882): abrasive on or off and
+    /// the stated dwells (`cnc_jet`). It precedes the section's
+    /// `SECTION`, and its properties hold until `ENDSECTION`.
+    Waterjet(super::cnc_jet::WaterjetRec),
+    /// A jet event (#1882): opened before the next motion record, or
+    /// closed after the previous one. A script without the jet hooks is
+    /// refused by name.
+    Jet(super::cnc_jet::JetRec),
 }
 
 /// One feed/rapid/plunge/arc record. Coordinates are millimeters
@@ -233,6 +245,7 @@ pub fn cycle_name(kind: CycleKind) -> &'static str {
         CycleKind::Bore => "BORE",
         CycleKind::BackBore => "BACKBORE",
         CycleKind::Ream => "REAM",
+        CycleKind::FineBore => "FINEBORE",
     }
 }
 
@@ -308,6 +321,9 @@ impl Record {
             Record::Guard(g) => format!("probe protected move → {}", pos(g.to[0], g.to[1], g.to[2])),
             Record::Plasma(p) => p.label(),
             Record::Torch(t) => t.label(),
+            Record::Signal(g) => g.label(),
+            Record::Waterjet(w) => w.label(),
+            Record::Jet(j) => j.label(),
             Record::Found(f) => match f.set_wcs {
                 Some(w) => format!("probe result · set G{} · tol {:.3} mm", 54 + u32::from(w), f.tol_mm),
                 None => format!("probe result · confirm · tol {:.3} mm", f.tol_mm),
@@ -338,8 +354,19 @@ fn q(v: f64) -> String {
     if !v.is_finite() {
         return "nan".into();
     }
-    ((v * 1000.0).round() as i64).to_string()
+    milli_units(v).to_string()
 }
+
+fn milli_units(v: f64) -> i64 {
+    (v * 1000.0).round() as i64
+}
+
+/// A finite pose angle as it is read back from the serialized stream.
+pub(crate) fn lattice_angle(v: f64) -> f64 {
+    milli_units(v) as f64 / 1000.0
+}
+
+pub use super::arc_start::is_unknown_arc_start_warning;
 
 /// The writer side: the stream as text, `records` in driver order. The
 /// canonical v1 spelling keys every coordinate (`X 1000`, spaced, as
@@ -347,7 +374,10 @@ fn q(v: f64) -> String {
 /// joined (`X1000`) and legacy positional forms.
 pub fn serialize(records: &[Record]) -> String {
     let mut s = String::from("; HSMW-CNC v1\n");
-    for r in records {
+    // The unrounded start for the lattice law (#3442). A probe leaves the
+    // actual position unknown until an absolute move (#4680).
+    let mut pos = super::arc_start::ArcStart::default();
+    for (index, r) in records.iter().enumerate() {
         match r {
             Record::Param { name, value } => {
                 let v = match value {
@@ -355,6 +385,7 @@ pub fn serialize(records: &[Record]) -> String {
                     Value::Number(n) if n.is_f64() => format!("{:.6}", n.as_f64().unwrap_or(0.0)),
                     other => other.to_string(),
                 };
+                pos.param(name, value.as_f64().or_else(|| num(v.trim()).ok()));
                 s.push_str(&format!("PARAM {name} {v}\n"));
             }
             Record::Warn { text } => s.push_str(&format!("WARN {text}\n")),
@@ -363,6 +394,13 @@ pub fn serialize(records: &[Record]) -> String {
                 s.push_str(if *begin { "SECTION\n" } else { "ENDSECTION\n" });
             }
             Record::Move(m) => {
+                let start = pos.start();
+                if m.center.is_some() && start.is_none() {
+                    s.push_str(&format!("WARN {}\n", super::arc_start::warning(index + 1)));
+                    continue;
+                }
+                let short = super::cnc_arc_lattice::short_arc_on_lattice(start, m);
+                pos.reach([m.x, m.y, m.z]);
                 let f = m
                     .feed
                     .map(|f| format!(" F {}", (f * 1000.0).round() as i64))
@@ -374,7 +412,10 @@ pub fn serialize(records: &[Record]) -> String {
                     .abc
                     .map(|[a, b, c]| format!(" A {} B {} C {}", q(a), q(b), q(c)))
                     .unwrap_or_default();
-                match m.center {
+                // #3442, #3474: a short arc whose ends round to one
+                // micrometre, or to one ray from the rounded centre, is
+                // written as the straight move it is on the lattice.
+                match m.center.filter(|_| !short) {
                     // The center words name the plane (M11.2 A): I J
                     // is XY - byte-identical to every pre-M11.2
                     // stream - I K is XZ, J K is YZ.
@@ -393,6 +434,7 @@ pub fn serialize(records: &[Record]) -> String {
                     None => s.push_str(&format!(
                         "{} X {} Y {} Z {}{f}{abc}\n",
                         match m.kind {
+                            _ if short => "Feed",
                             MoveKind::Rapid => "Rapid",
                             MoveKind::Feed => "Feed",
                             MoveKind::Plunge => "Plunge",
@@ -404,6 +446,7 @@ pub fn serialize(records: &[Record]) -> String {
                 }
             }
             Record::Cycle(c) => {
+                pos.reach([c.x, c.y, c.r_z]);
                 let f = c
                     .feed
                     .map(|f| format!(" F {}", (f * 1000.0).round() as i64))
@@ -453,12 +496,24 @@ pub fn serialize(records: &[Record]) -> String {
             }
             Record::Thread(Some(t)) => s.push_str(&t.line()),
             Record::Thread(None) => s.push_str("THREAD END\n"),
-            Record::Touch(t) => s.push_str(&super::probe_rec::write_touch(t)),
+            Record::Touch(t) => {
+                pos.probe();
+                s.push_str(&super::probe_rec::write_touch(t))
+            }
             Record::Found(f) => s.push_str(&super::probe_rec::write_found(f)),
-            Record::Retreat(r) => s.push_str(&super::probe_rec::write_retreat(r)),
-            Record::Guard(g) => s.push_str(&super::probe_rec::write_guard(g)),
+            Record::Retreat(r) => {
+                pos.probe();
+                s.push_str(&super::probe_rec::write_retreat(r))
+            }
+            Record::Guard(g) => {
+                pos.probe();
+                s.push_str(&super::probe_rec::write_guard(g))
+            }
             Record::Plasma(p) => s.push_str(&p.line()),
             Record::Torch(t) => s.push_str(&t.line()),
+            Record::Signal(g) => s.push_str(&g.line()),
+            Record::Waterjet(w) => s.push_str(&w.line()),
+            Record::Jet(j) => s.push_str(&j.line()),
         }
     }
     s
@@ -621,7 +676,12 @@ fn parse_cycle_rec(
             "Z" | "BZ" => r.bottom_z = n / 1000.0,
             "R" | "RZ" => r.r_z = n / 1000.0,
             "Q" | "PECK" => r.peck = n / 1000.0,
-            "P" | "DWELL" => r.dwell = n / 1000.0,
+            "P" | "DWELL" => {
+                if n < 0.0 {
+                    return Err(format!("cycle dwell {vtok:?} is negative"));
+                }
+                r.dwell = n / 1000.0;
+            }
             "F" => r.feed = Some(n / 1000.0),
             "ENTRY" => r.entry_z = n / 1000.0,
             "AT" => r.first_move = n.max(0.0) as usize,
@@ -667,6 +727,19 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
             }
             if let Some(w) = t.strip_prefix("TORCH ") {
                 out.push(Record::Torch(super::cnc_torch::parse_torch(w).map_err(fail)?));
+                continue;
+            }
+            if let Some(g) = super::cnc_signal::SignalRec::parse(t).map_err(fail)? {
+                out.push(Record::Signal(g));
+                continue;
+            }
+            // #1882: the waterjet records, read in both spellings.
+            if let Some(w) = t.strip_prefix("WATERJET").filter(|w| w.is_empty() || w.starts_with(' ')) {
+                out.push(Record::Waterjet(super::cnc_jet::parse_header(w).map_err(fail)?));
+                continue;
+            }
+            if let Some(w) = t.strip_prefix("JET ") {
+                out.push(Record::Jet(super::cnc_jet::parse_jet(w).map_err(fail)?));
                 continue;
             }
             continue; // any other comment is nothing to the post
@@ -999,6 +1072,18 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
                     Record::Torch(super::cnc_torch::parse_torch(words).map_err(fail)?)
                 });
             }
+            "THC" | "SIGNAL" => match super::cnc_signal::SignalRec::parse(line).map_err(fail)? {
+                Some(g) => out.push(Record::Signal(g)),
+                None => return Err(fail(format!("{head} is not a signal record"))),
+            },
+            "WATERJET" | "JET" => {
+                let words = line.trim_start()[head.len()..].trim_start();
+                out.push(if head == "WATERJET" {
+                    Record::Waterjet(super::cnc_jet::parse_header(words).map_err(fail)?)
+                } else {
+                    Record::Jet(super::cnc_jet::parse_jet(words).map_err(fail)?)
+                });
+            }
             "FOUND" => {
                 let f = super::probe_rec::parse_found(&mut it).map_err(fail)?;
                 out.push(Record::Found(f));
@@ -1022,6 +1107,7 @@ fn cycle_kind(name: &str) -> Option<CycleKind> {
         "BORE" => CycleKind::Bore,
         "BACKBORE" => CycleKind::BackBore,
         "REAM" => CycleKind::Ream,
+        "FINEBORE" => CycleKind::FineBore,
         _ => return None,
     })
 }

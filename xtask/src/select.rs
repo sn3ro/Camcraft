@@ -20,9 +20,12 @@ pub fn name_matches(name: &str, word: &str) -> bool {
     }
 }
 
-/// True when the log text of one step shows a failure: a failed libtest result, or a cargo error line.
+/// True when the log text of one step shows a failure: a failed libtest result, a cargo error line, or the
+/// line of a step that a failed build stopped (#3601: it did not run, so a rerun must run it).
 pub fn log_failed(text: &str) -> bool {
-    text.lines().any(|l| l.starts_with("test result: FAILED") || l.starts_with("error:"))
+    text.lines().any(|l| {
+        l.starts_with("test result: FAILED") || l.starts_with("error:") || l.starts_with(crate::build_stop::NOT_RUN)
+    })
 }
 
 /// The step stems (log name without the `NN-` prefix and `.log`) of the failed steps of one run, from
@@ -71,7 +74,8 @@ pub fn apply(mut plan: Plan, only: &[String], failed: Option<&[String]>) -> Resu
         let by_only = only.is_empty() || only.iter().any(|w| name_matches(&s.name, w));
         let stem = log_name(0, &s.name);
         let stem = stem.split_once('-').map(|x| x.1).unwrap_or("").trim_end_matches(".log");
-        let by_failed = failed.is_none_or(|f| f.iter().any(|x| x == stem));
+        // A red shard (`<step name> [k/n]`, #3431) selects its whole step: the plan has no shard yet.
+        let by_failed = failed.is_none_or(|f| f.iter().any(|x| x == stem || crate::shard::base_stem(x) == Some(stem)));
         by_only && by_failed
     });
     if plan.steps.is_empty() {

@@ -64,6 +64,18 @@ pub enum WorkMaterial {
     GreyCastIron,
     Brass,
     Plastics,
+    // #3068: the router materials. Appended: the table is indexed in
+    // ALL order and project files store the word, never the index.
+    Softwood,
+    Hardwood,
+    Mdf,
+    Plywood,
+    Acrylic,
+    Hdpe,
+    // #3262: unalloyed wrought copper (C11000 ETP / C10100 OFHC, soft
+    // to half-hard). Appended: the table is indexed in ALL order and
+    // project files store the word, never the index.
+    Copper,
 }
 
 /// A cutting-speed (m/min) and feed-per-tooth (mm, at a 10 mm cutter)
@@ -78,8 +90,8 @@ pub struct Window {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialRow {
     pub material: WorkMaterial,
-    /// ISO 513 group letter ('O' for the plastics row, which ISO 513
-    /// does not class).
+    /// ISO 513 group letter ('O' for the plastics and wood rows, which
+    /// ISO 513 does not class).
     pub iso: char,
     /// Specific cutting force at a 1 mm x 1 mm chip, N/mm^2 (Kienzle).
     pub kc11: f64,
@@ -96,7 +108,14 @@ const fn w(vc: (f64, f64), fz10: (f64, f64)) -> Window {
 /// The table. Our own numbers inside public handbook ranges (module
 /// provenance); kc1.1 sits at the high side of the printed values so
 /// the power estimate errs toward a warning, never toward a stall.
-pub const TABLE: [MaterialRow; 6] = [
+/// The router rows (#3068) read their 10 mm chip load through the
+/// router curve ([`crate::cutting_router::router_scale`]); their speeds
+/// sit at the low side of the woodworking and plastics ranges, and HSS
+/// takes about 0.7 of the carbide chip load.
+/// The copper row (#3262) covers unalloyed wrought copper (C11000 ETP /
+/// C10100 OFHC, soft to half-hard, ISO 513 N); free-machining or
+/// age-hardened copper alloys (such as C14500 or C17200) differ.
+pub const TABLE: [MaterialRow; 13] = [
     MaterialRow { material: WorkMaterial::Aluminium6061, iso: 'N', kc11: 700.0, mc: 0.25,
         hss: w((100.0, 250.0), (0.04, 0.08)), carbide: w((250.0, 600.0), (0.05, 0.10)) },
     MaterialRow { material: WorkMaterial::MildSteel, iso: 'P', kc11: 1500.0, mc: 0.25,
@@ -109,16 +128,37 @@ pub const TABLE: [MaterialRow; 6] = [
         hss: w((60.0, 100.0), (0.04, 0.08)), carbide: w((150.0, 300.0), (0.05, 0.10)) },
     MaterialRow { material: WorkMaterial::Plastics, iso: 'O', kc11: 250.0, mc: 0.25,
         hss: w((100.0, 250.0), (0.05, 0.12)), carbide: w((200.0, 500.0), (0.06, 0.15)) },
+    MaterialRow { material: WorkMaterial::Softwood, iso: 'O', kc11: 80.0, mc: 0.25,
+        hss: w((150.0, 350.0), (0.17, 0.25)), carbide: w((300.0, 700.0), (0.24, 0.36)) },
+    MaterialRow { material: WorkMaterial::Hardwood, iso: 'O', kc11: 150.0, mc: 0.25,
+        hss: w((120.0, 300.0), (0.13, 0.20)), carbide: w((250.0, 600.0), (0.19, 0.29)) },
+    MaterialRow { material: WorkMaterial::Mdf, iso: 'O', kc11: 120.0, mc: 0.25,
+        hss: w((150.0, 350.0), (0.17, 0.25)), carbide: w((300.0, 700.0), (0.24, 0.36)) },
+    MaterialRow { material: WorkMaterial::Plywood, iso: 'O', kc11: 120.0, mc: 0.25,
+        hss: w((120.0, 300.0), (0.15, 0.22)), carbide: w((250.0, 600.0), (0.21, 0.32)) },
+    MaterialRow { material: WorkMaterial::Acrylic, iso: 'O', kc11: 350.0, mc: 0.25,
+        hss: w((80.0, 200.0), (0.10, 0.15)), carbide: w((150.0, 400.0), (0.14, 0.22)) },
+    MaterialRow { material: WorkMaterial::Hdpe, iso: 'O', kc11: 200.0, mc: 0.25,
+        hss: w((100.0, 250.0), (0.12, 0.18)), carbide: w((200.0, 500.0), (0.17, 0.26)) },
+    MaterialRow { material: WorkMaterial::Copper, iso: 'N', kc11: 950.0, mc: 0.25,
+        hss: w((45.0, 80.0), (0.03, 0.06)), carbide: w((120.0, 240.0), (0.04, 0.08)) },
 ];
 
 impl WorkMaterial {
-    pub const ALL: [WorkMaterial; 6] = [
+    pub const ALL: [WorkMaterial; 13] = [
         WorkMaterial::Aluminium6061,
         WorkMaterial::MildSteel,
         WorkMaterial::Stainless304,
         WorkMaterial::GreyCastIron,
         WorkMaterial::Brass,
         WorkMaterial::Plastics,
+        WorkMaterial::Softwood,
+        WorkMaterial::Hardwood,
+        WorkMaterial::Mdf,
+        WorkMaterial::Plywood,
+        WorkMaterial::Acrylic,
+        WorkMaterial::Hdpe,
+        WorkMaterial::Copper,
     ];
 
     #[must_use]
@@ -130,6 +170,13 @@ impl WorkMaterial {
             WorkMaterial::GreyCastIron => "Grey cast iron",
             WorkMaterial::Brass => "Brass",
             WorkMaterial::Plastics => "Plastics (POM)",
+            WorkMaterial::Softwood => "Softwood (pine, spruce)",
+            WorkMaterial::Hardwood => "Hardwood (oak, maple)",
+            WorkMaterial::Mdf => "MDF",
+            WorkMaterial::Plywood => "Plywood",
+            WorkMaterial::Acrylic => "Acrylic (PMMA)",
+            WorkMaterial::Hdpe => "HDPE",
+            WorkMaterial::Copper => "Copper (C11000)",
         }
     }
 
@@ -143,6 +190,13 @@ impl WorkMaterial {
             WorkMaterial::GreyCastIron => "grey_cast_iron",
             WorkMaterial::Brass => "brass",
             WorkMaterial::Plastics => "plastics_pom",
+            WorkMaterial::Softwood => "softwood",
+            WorkMaterial::Hardwood => "hardwood",
+            WorkMaterial::Mdf => "mdf",
+            WorkMaterial::Plywood => "plywood",
+            WorkMaterial::Acrylic => "acrylic",
+            WorkMaterial::Hdpe => "hdpe",
+            WorkMaterial::Copper => "copper",
         }
     }
 
@@ -157,6 +211,29 @@ impl WorkMaterial {
         &TABLE[self as usize]
     }
 
+    /// A router material (#3068): its chip load reads the router curve
+    /// by cutter diameter, not the metal bands of [`fz_scale`].
+    #[must_use]
+    pub const fn router(self) -> bool {
+        matches!(
+            self,
+            WorkMaterial::Softwood
+                | WorkMaterial::Hardwood
+                | WorkMaterial::Mdf
+                | WorkMaterial::Plywood
+                | WorkMaterial::Acrylic
+                | WorkMaterial::Hdpe
+        )
+    }
+
+    /// The chip-load scale for a cutter of diameter `d` mm, relative to
+    /// the row's 10 mm feed per tooth: the router curve for a router
+    /// material, the metal bands for the others.
+    #[must_use]
+    pub fn chip_scale(self, d: f64) -> f64 {
+        if self.router() { crate::cutting_router::router_scale(d) } else { fz_scale(d) }
+    }
+
     #[must_use]
     pub fn window(self, tm: ToolMaterial) -> Window {
         match tm {
@@ -166,22 +243,31 @@ impl WorkMaterial {
     }
 }
 
-/// Feed-per-tooth scale by cutter diameter: the handbook tables' trend
-/// (small cutters take thin chips), as five bands around the 10 mm
-/// reference the table states. Our own factors.
+/// Feed-per-tooth scale by cutter diameter, relative to the 10 mm
+/// reference the table states (#4605). Small cutters take thin chips:
+/// Machinery's Handbook, 31st ed., "Speeds and Feeds for Milling",
+/// Table 15a, gives end-mill feed per tooth that rises with the cutter
+/// diameter without steps. Our own factors: 1.0 from the 10 mm reference
+/// to 12 mm, the former bands' values at 3, 6 and 20 mm (and 1.8 from
+/// 32 mm up), joined by straight lines, and in proportion to the diameter
+/// below 3 mm. The factor is
+/// continuous, monotone, and never above the former bands, which jumped
+/// 2x at 6 mm (a 6.35 mm cutter got the 10 mm chip load). A diameter
+/// that is not positive and finite gives no chip load.
 #[must_use]
 pub fn fz_scale(d: f64) -> f64 {
-    if d <= 3.0 {
-        0.25
-    } else if d <= 6.0 {
-        0.5
-    } else if d <= 12.0 {
-        1.0
-    } else if d <= 20.0 {
-        1.4
-    } else {
-        1.8
+    const KNOTS: [(f64, f64); 7] =
+        [(0.0, 0.0), (3.0, 0.25), (6.0, 0.5), (10.0, 1.0), (12.0, 1.0), (20.0, 1.4), (32.0, 1.8)];
+    if !d.is_finite() || d <= 0.0 {
+        return 0.0;
     }
+    for w in KNOTS.windows(2) {
+        let ((d0, f0), (d1, f1)) = (w[0], w[1]);
+        if d <= d1 {
+            return f0 + (d - d0) / (d1 - d0) * (f1 - f0);
+        }
+    }
+    1.8
 }
 
 /// Spindle speed for a cutting speed: n = Vc*1000/(pi*D), rpm.
@@ -258,6 +344,42 @@ mod tests {
             assert_eq!(ToolMaterial::from_word(tm.word()), Some(tm));
         }
         assert_eq!(WorkMaterial::from_word("unobtainium"), None);
+    }
+
+    #[test]
+    fn copper_preset_is_appended_non_router_and_keeps_existing_rows() {
+        let existing: Vec<&str> = WorkMaterial::ALL[..12].iter().map(|m| m.word()).collect();
+        assert_eq!(
+            existing,
+            [
+                "aluminium_6061",
+                "mild_steel",
+                "stainless_304",
+                "grey_cast_iron",
+                "brass",
+                "plastics_pom",
+                "softwood",
+                "hardwood",
+                "mdf",
+                "plywood",
+                "acrylic",
+                "hdpe",
+            ]
+        );
+        assert_eq!(WorkMaterial::ALL.len(), 13);
+        assert_eq!(WorkMaterial::ALL[12], WorkMaterial::Copper);
+        assert_eq!(WorkMaterial::Copper as usize, 12);
+        assert_eq!(WorkMaterial::Copper.word(), "copper");
+        assert_eq!(WorkMaterial::Copper.label(), "Copper (C11000)");
+        assert_eq!(WorkMaterial::from_word("copper"), Some(WorkMaterial::Copper));
+        assert!(!WorkMaterial::Copper.router());
+        let row = WorkMaterial::Copper.row();
+        assert_eq!(row.iso, 'N');
+        assert_eq!((row.kc11, row.mc), (950.0, 0.25));
+        assert_eq!(row.hss.vc, (45.0, 80.0));
+        assert_eq!(row.hss.fz10, (0.03, 0.06));
+        assert_eq!(row.carbide.vc, (120.0, 240.0));
+        assert_eq!(row.carbide.fz10, (0.04, 0.08));
     }
 
     #[test]

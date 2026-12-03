@@ -54,10 +54,20 @@ enum KindWord {
     Probe,
     Torch,
     Waterjet,
+    // #4081: the laser head.
+    Laser,
     Electrode,
     ThreadMill,
     ThreadMillSingle,
     Wire,
+    TSlot,
+    Keyseat,
+    Dovetail,
+    Lollipop,
+    FormMill,
+    // #3573: the reamer and the counterbore.
+    Reamer,
+    Counterbore,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -78,12 +88,16 @@ struct Def {
     tip_angle: f64,
     #[serde(default)]
     pitch: f64,
-    /// A single-form thread mill's finest pitch (#894).
+    /// A single-form thread mill's finest pitch (#894). #3662: absent on
+    /// a single-form mill reads as its one pitch.
     #[serde(default)]
-    pitch_min: f64,
+    pitch_min: Option<f64>,
     /// Tap thread hand; older tools default to right-hand.
     #[serde(default)]
     thread_hand: crate::thread_hand::ThreadHand,
+    /// #4031: the cutter's hand (right M3, left M4); absent is right-hand.
+    #[serde(default)]
+    cutter_hand: crate::cutter_hand::CutterHand,
     #[serde(default)]
     nose_radius: f64,
     #[serde(default)]
@@ -111,6 +125,14 @@ struct Def {
     /// A sinker electrode's section (#1152); the starter catalog states none.
     #[serde(default)]
     outline: Vec<[f64; 2]>,
+    /// #3368: a chamfer mill's tip form and tip diameter; absent is sharp.
+    #[serde(default)]
+    tip_form: crate::taper::TaperTip,
+    #[serde(default)]
+    tip_diameter: f64,
+    /// #3369: a form mill's outline; a catalogue entry states its preset.
+    #[serde(default)]
+    form: Option<crate::form_mill::FormSpec>,
 }
 
 fn yes() -> bool {
@@ -135,17 +157,26 @@ impl Def {
                 KindWord::Probe => ToolKind::Probe,
                 KindWord::Torch => ToolKind::Torch,
                 KindWord::Waterjet => ToolKind::Waterjet,
+                KindWord::Laser => ToolKind::Laser,
                 KindWord::Electrode => ToolKind::Electrode,
                 KindWord::ThreadMill => ToolKind::ThreadMill,
                 KindWord::ThreadMillSingle => ToolKind::ThreadMillSingle,
                 KindWord::Wire => ToolKind::Wire,
+                KindWord::TSlot => ToolKind::TSlot,
+                KindWord::Keyseat => ToolKind::Keyseat,
+                KindWord::Dovetail => ToolKind::Dovetail,
+                KindWord::Lollipop => ToolKind::Lollipop,
+                KindWord::FormMill => ToolKind::FormMill,
+                KindWord::Reamer => ToolKind::Reamer,
+                KindWord::Counterbore => ToolKind::Counterbore,
             },
             diameter: self.diameter,
             corner_r: self.corner_r,
             tip_angle: self.tip_angle,
             pitch: self.pitch,
-            pitch_min: self.pitch_min,
+            pitch_min: self.pitch_min.unwrap_or(0.0),
             thread_hand: self.thread_hand,
+            cutter_hand: self.cutter_hand,
             nose_radius: self.nose_radius,
             width: self.width,
             flute_len: self.flute_len,
@@ -167,6 +198,9 @@ impl Def {
             cutting: Vec::new(),
             outline: self.outline,
             turning: self.turning,
+            tip_form: self.tip_form,
+            tip_diameter: self.tip_diameter,
+            form: self.form,
         }
     }
 }
@@ -198,9 +232,16 @@ pub fn parse_catalog(text: &str) -> Result<Vec<(String, Tool)>, String> {
             return Err(format!("tool catalog: tool '{name}' appears twice"));
         }
         let def: Def = serde_json::from_value(row.definition).map_err(|e| format!("tool catalog: tool '{name}': {e}"))?;
-        let tool = def.into_tool();
-        if !tool.is_sane() {
-            return Err(format!("tool catalog: tool '{name}' is refused: its sizes must be finite and positive"));
+        let unstated_range = def.pitch_min.is_none();
+        let mut tool = def.into_tool();
+        // #3369: a preset form writes its own points.
+        crate::form_mill::fill(&mut tool);
+        // #3662: a single-form thread mill with no range cuts its one pitch.
+        if unstated_range {
+            crate::thread_mill::read_unstated_range(&mut tool);
+        }
+        if let Some(why) = tool.why_not_sane() {
+            return Err(format!("tool catalog: tool '{name}' is refused: {why}"));
         }
         out.push((name, tool));
     }

@@ -10,13 +10,14 @@
 //! `app::tool_body_lathe_view` (the handbook turning-tool convention: X
 //! radial, Z along the spindle); no vendor material consulted.
 
-use egui::{Color32, ComboBox, Painter, Pos2, Stroke, Ui};
+use egui::{ComboBox, Painter, Pos2, Stroke, Ui};
 
 use camcraft_app::tool_body_lathe_view::{self, FrameChoice};
 use camcraft_app::tool_body_view::{self, AXIS_CHOICES};
 use camcraft_app::units::{self, Unit};
 
-use super::fields::{field, num_narrow};
+use super::fields::num_narrow;
+use super::layout::prop_row;
 use crate::state::{BodyPickMode, State, ToolBodyUi};
 
 /// A boring bar's frame switch; nothing for any other kind (a lathe
@@ -26,14 +27,15 @@ pub(super) fn frame_row(ui: &mut Ui, state: &mut State) {
         return;
     }
     let lathe = state.tool_body_ui.lathe.is_some();
-    field(ui, "Body frame");
     let mut pick = lathe;
-    ComboBox::from_id_salt("tool_body_frame")
-        .selected_text(if lathe { "Lathe (turning tool frame)" } else { "Mill (spindle axis)" })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut pick, false, "Mill (spindle axis)");
-            ui.selectable_value(&mut pick, true, "Lathe (turning tool frame)");
-        });
+    prop_row(ui, "Body frame", |ui| {
+        ComboBox::from_id_salt("tool_body_frame")
+            .selected_text(if lathe { "Lathe (turning tool frame)" } else { "Mill (spindle axis)" })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut pick, false, "Mill (spindle axis)");
+                ui.selectable_value(&mut pick, true, "Lathe (turning tool frame)");
+            });
+    });
     if pick != lathe {
         state.set_body_draft_frame(pick);
     }
@@ -71,12 +73,12 @@ pub(super) fn section(ui: &mut Ui, state: &mut State, u: Unit) {
             }
         }
     });
-    super::tool_body_page::preview_3d(ui, state);
+    super::tool_body_page::placement_view(ui, state);
     zone_rows(ui, state, u);
     let note = match state.lathe_body_preview() {
         Some(Ok(b)) => tool_body_lathe_view::extent(b).map_or_else(String::new, |(lo, hi)| {
             format!(
-                "placed: radial {} to {}, spindle {} to {} {} from the tip",
+                "Placed: radial {} to {}, spindle {} to {} {} from the tip",
                 units::len(lo[0], u, 1),
                 units::len(hi[0], u, 1),
                 units::len(lo[2], u, 1),
@@ -84,10 +86,12 @@ pub(super) fn section(ui: &mut Ui, state: &mut State, u: Unit) {
                 u.suffix()
             )
         }),
-        Some(Err(e)) => format!("placement: {e}"),
+        Some(Err(e)) => format!("Placement error: {e}"),
         None => String::new(),
     };
-    ui.label(note);
+    if !note.is_empty() {
+        ui.label(note);
+    }
     if ui.button("Apply body").on_hover_text("attach the holder with this placement (one undo step)").clicked() {
         state.queue_apply_tool_body();
     }
@@ -136,7 +140,8 @@ pub(super) fn overlay(painter: &Painter, d: &ToolBodyUi, screen: &dyn Fn([f64; 3
     if !tip.iter().all(|v| v.is_finite()) {
         return;
     }
-    let arrows = [(l.place.radial, Color32::from_rgb(240, 180, 60)), (l.place.along, Color32::from_rgb(90, 200, 230))];
+    let pal = super::theme::current();
+    let arrows = [(l.place.radial, pal.mount_radial), (l.place.along, pal.mount_axis)];
     for (dir, colour) in arrows {
         let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
         if n.is_finite() && n > 1e-12 {
@@ -144,7 +149,7 @@ pub(super) fn overlay(painter: &Painter, d: &ToolBodyUi, screen: &dyn Fn([f64; 3
             painter.line_segment([screen(tip), screen(end)], Stroke::new(1.5, colour));
         }
     }
-    painter.circle_filled(screen(tip), 4.0, Color32::from_rgb(240, 150, 40));
+    painter.circle_filled(screen(tip), 4.0, pal.mount_tip);
 }
 
 /// What the preview says while a pick mode waits for its click.

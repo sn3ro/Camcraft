@@ -73,6 +73,9 @@ impl ArcKind {
             ArcKind::Rev(RevKind::Bull { r, corner, flank }) => {
                 ArcKind::Rev(RevKind::Bull { r: *r, corner: *corner, flank: *flank })
             }
+            ArcKind::Rev(RevKind::Dove { r, cot, corner, flank }) => {
+                ArcKind::Rev(RevKind::Dove { r: *r, cot: *cot, corner: *corner, flank: *flank })
+            }
         }
     }
 }
@@ -107,6 +110,41 @@ impl ArcPiece {
 
     fn level(&self) -> bool {
         self.z0 == self.z1
+    }
+
+    /// The length of the tool's path along this piece: the helix.
+    pub(crate) fn travel(&self) -> f64 {
+        (self.rad * self.span).hypot(self.z1 - self.z0)
+    }
+
+    /// This piece as `k` equal pieces in order (#4179): the same circle,
+    /// Z shared out uniformly (the helix law), each piece's own sagitta.
+    /// Their union is this piece's sweep.
+    pub(crate) fn split(&self, k: usize) -> Vec<ArcPiece> {
+        let k = k.max(1);
+        let step = self.span / k as f64;
+        let z = |j: usize| if j == k { self.z1 } else { self.z0 + (self.z1 - self.z0) * (j as f64 / k as f64) };
+        (0..k)
+            .map(|j| {
+                let mut piece = ArcPiece {
+                    ox: self.ox,
+                    oy: self.oy,
+                    rad: self.rad,
+                    b0: self.b0 + self.dir * (step * j as f64),
+                    dir: self.dir,
+                    span: step,
+                    z0: z(j),
+                    z1: z(j + 1),
+                    sag: self.rad * (1.0 - (step * 0.5).cos()),
+                    p0: Point3::new(0.0, 0.0, 0.0),
+                    p1: Point3::new(0.0, 0.0, 0.0),
+                    kind: self.kind.copy(),
+                };
+                piece.p0 = piece.anchor(0.0);
+                piece.p1 = piece.anchor(step);
+                piece
+            })
+            .collect()
     }
 
     /// The piece parameter nearest `q`'s bearing (the clamped bearing).
@@ -178,7 +216,9 @@ impl ArcPiece {
         match &self.kind {
             ArcKind::Ball { r } => (*r, 0.0),
             ArcKind::Shanked { r, shank } => (*r, *shank),
-            ArcKind::Rev(RevKind::Flat { r, flank }) | ArcKind::Rev(RevKind::Bull { r, flank, .. }) => (*r, *flank),
+            ArcKind::Rev(RevKind::Flat { r, flank })
+            | ArcKind::Rev(RevKind::Bull { r, flank, .. })
+            | ArcKind::Rev(RevKind::Dove { r, flank, .. }) => (*r, *flank),
             ArcKind::Rev(RevKind::Drill { r, cot, flank }) => (*r, flank.max(r * cot)),
             ArcKind::Rev(RevKind::Taper { r, cot }) => (*r, r * cot),
         }
@@ -201,7 +241,7 @@ impl ArcPiece {
     /// `z` from the lowest anchor; a ball or taper piece is bounded.
     pub(crate) fn spans_above(&self, z: f64) -> bool {
         match &self.kind {
-            ArcKind::Ball { .. } | ArcKind::Rev(RevKind::Taper { .. }) => false,
+            ArcKind::Ball { .. } | ArcKind::Rev(RevKind::Taper { .. }) | ArcKind::Rev(RevKind::Dove { .. }) => false,
             _ => self.z0.min(self.z1) + self.tool_reach().1 >= z,
         }
     }
@@ -293,6 +333,9 @@ fn arc_kind(kind: &ToolKind) -> Option<(f64, ArcKind)> {
         ToolKind::Taper { r, cot } => (0.0, ArcKind::Rev(RevKind::Taper { r: *r, cot: *cot })),
         ToolKind::Drill { r, cot, flank } => (0.0, ArcKind::Rev(RevKind::Drill { r: *r, cot: *cot, flank: *flank })),
         ToolKind::Bull { r, corner, flank } => (0.0, ArcKind::Rev(RevKind::Bull { r: *r, corner: *corner, flank: *flank })),
+        ToolKind::Dove { r, cot, corner, flank } => {
+            (0.0, ArcKind::Rev(RevKind::Dove { r: *r, cot: *cot, corner: *corner, flank: *flank }))
+        }
         ToolKind::Lathe { .. } => return None,
     })
 }

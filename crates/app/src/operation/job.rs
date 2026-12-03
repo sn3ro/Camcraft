@@ -47,6 +47,9 @@ pub struct GenJob {
     /// arithmetic and belongs to `run_job`. A tilted op's reference
     /// heights are read along its tool axis (`fold_height`, #2389).
     pub(super) hs: ResolvedHeights,
+    /// #2774: the rotary kinds' radial heights, resolved against the same
+    /// world (all `None` for every other kind and every Z-plane rotary op).
+    pub(super) radial: super::radial_heights::ResolvedRadial,
     pub(super) stock_facets: Option<Vec<Triangle>>,
     pub(super) stock_aabb: Option<(Point3, Point3)>,
     // Sampled mesh stock can miss narrow features; only analytic stock credits this advisory.
@@ -57,10 +60,23 @@ pub struct GenJob {
     pub(super) picked_region: Option<Result<Region, GenError>>,
     pub(super) contour_sel:
         Option<Result<super::selection::SelectionGeometry, GenError>>,
+    /// #1864: resolved DXF sketch chains for `2D Contour` (takes precedence over
+    /// `contour_sel` / `picked_region` when `src` selects sketch entities).
+    pub(super) sketch_contour:
+        Option<Result<super::contour_sketch::SketchContourPlan, GenError>>,
+    pub(super) sketch_mark: Option<crate::machining2d::TraceStrokes>,
     pub(super) drive_chains: Option<Result<Vec<Vec<Point3>>, GenError>>,
     /// #1504: a picked Slot's room, read here; the Slot arm confines to it.
     pub(super) slot_bound: Option<Result<crate::machining2d::SlotBound, GenError>>,
+    /// #2848: a rotary op's picked faces, read here; the rotary arms keep to them or refuse by name.
+    pub(super) rotary_picks: Option<Result<super::rotary_picks::Picked, GenError>>,
+    /// #4734: a 3D Finish's picked faces, read here; its arm keeps the cut to them or says why not.
+    pub(super) finish_picks: Option<Result<super::finish_picks::Picked, GenError>>,
+    /// The rest grid, once [`GenJob::settle_prior`] has cut `prior_staged`.
     pub(super) prior: Option<Result<Arc<crate::rest::PriorState>, GenError>>,
+    /// #3035: the rest grid's world reads, done at collect; its stock
+    /// simulation runs in the job, off the collecting thread.
+    pub(super) prior_staged: Option<Result<crate::rest::StagedPrior, GenError>>,
     /// The program ahead of this op in its setup, uncut (issue #96
     /// review): verify's vertical-dive convictions are re-read against
     /// the stock it leaves standing. `None` is nothing ahead cut, a
@@ -88,6 +104,9 @@ pub struct GenJob {
     pub(super) unread_steel: Vec<String>,
     /// The highest world Z the tip reaches (WCS origin + stated Z top).
     pub(super) z_ceiling: Option<f64>,
+    /// The mounted machine's Z stroke, mm (#2987): the tool-change height
+    /// over the table top for the 3+2 first-traverse law.
+    pub(super) z_stroke: Option<f64>,
     /// `fixtures` split by whether the steel turns with the part
     /// (M13.8 (2)): `.0` rides the rotary, `.1` stands still (the
     /// declared-fixed models, then the machine table) - the post gate's
@@ -120,6 +139,8 @@ pub struct GenJob {
     /// The area controls resolved against the world (M11.5); `None` for
     /// the identity - an untouched operation carries nothing new.
     pub(super) area: Option<Result<AreaCtx, GenError>>,
+    /// Protected "Do not touch" items resolved into job coordinates (#2055), plus requested clearance (mm).
+    pub(super) avoid: Option<Result<(Vec<verify::AvoidItem>, f64), GenError>>,
     /// The work offset's world origin (`posting::wcs_context`), the
     /// spindle a lathe or mill-turn post programs about: world Z
     /// through it. The cross drill measures its standoffs from this
@@ -129,6 +150,13 @@ pub struct GenJob {
     /// share of the turned surface the axis fit set aside, which the
     /// op does not turn. Carried onto the path's notes by `run_job`.
     pub(super) spindle_note: Option<String>,
+    /// #3452: why this setup cannot say which end of the part is free
+    /// (it holds the part end for end, or the part is modelled lying
+    /// down) - the Part arm refuses with it where the side rule decides.
+    pub(super) part_off_side: Option<String>,
+    /// #3100: what the setup's post declares about its first traverse
+    /// (`first_traverse_posed::post_order`), read with the world here.
+    pub(super) post_order: super::first_traverse_posed::PostOrder,
     /// #319: carried material outside the declared stock, said by name on
     /// the path once it exists (`carried_stock::Overhang::note`) - the post
     /// gate refuses when a feed move reaches it.
@@ -136,6 +164,7 @@ pub struct GenJob {
     /// #532: the machine condition a wire EDM kind cuts with (its wire
     /// and gap); `None` for every kind that mounts a library tool.
     pub(super) wire: Option<(super::wire_op::WireCondition, Option<super::wire_op::WireCondition>)>,
+    pub(super) wire_sketch: Option<super::wire_sketch::SelectedWireChain>,
     /// #537: a 4-axis wire cut's two picked profiles.
     pub(super) wire_ruled: Option<Result<super::wire_ruled::RuledPicks, GenError>>,
 
@@ -173,6 +202,8 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
     // and, for Wire Contour, the machine condition pair validated against it.
     let (tool, body, lathe_body, neck) = super::tool_gate::job_tool(world, op)?;
     let wire = super::wire_op::job_wire(world, op)?;
+    // Loaded Left/Right rows cannot fall back to ordinary solid contouring.
+    super::contour_chain_rows::generation_check(world, &op.src, &op.params)?;
     let setup = op.setup.as_deref();
     // #326: an op this slice has not verified in an aligned setup is
     // refused by name here, at the one door every generation passes -
@@ -185,12 +216,23 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
     if let Some(why) = crate::setup_wcs_tilt::generation_problem(world, op) {
         return Err(GenError::Invalid(why));
     }
+    // #1862: an operation on a DXF profile, or a 3D kind in a setup
+    // whose model is virtual, is refused by name - never cut for want
+    // of a solid to check against.
+    if let Some(why) = crate::sketch_model::generation_problem(world, op) {
+        return Err(GenError::Invalid(why));
+    }
     // #763: the one machining-frame seam. Built before the first read;
     // the tilt's own refusal keeps its place below (`checked_frame`,
     // after the heights resolve) exactly where the old head raised it -
     // the job's error-order law.
     let opframe = OpFrame::of(op);
     let material = opframe.material_of(world, &op.src)?;
+    // #3452: whether this setup can say which end of the part is free.
+    // The Part arm refuses with it where the side rule would decide.
+    let part_off_side = matches!(op.params, OpParams::Part { .. })
+        .then(|| crate::setup_align::part_off_problem(&material.facets, crate::setup_align::alignment(world, setup)))
+        .flatten();
     let part_solid = part_solid_of(world, setup, &op.src, &material);
     // Setup stock, when it is not the source itself: the swarf column
     // around a smaller model (the head read at `generate` - same call).
@@ -216,6 +258,10 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
     let fold_frame = opframe.checked_frame().ok().flatten();
     let hs = resolve_params_folded(world, setup, Some(&op.src), &op.params, fold_frame.as_ref())
         .map_err(GenError::Invalid)?;
+    // #2774: the rotary kinds' radial heights, resolved against the same
+    // world so the generator reads numbers, never a source.
+    let radial = super::radial_heights::resolve_radial(world, setup, Some(&op.src), &op.params)
+        .map_err(GenError::Invalid)?;
 
     // The 3+2 wrap (M5.1 B), read through the seam: the same refusal,
     // the same words, at the same statement - one construction site.
@@ -236,32 +282,77 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
     // that decide which arm runs them; each result surfaces at its
     // arm's own statement in `run_job`.
     let section_z = section_z_of(world, setup, Some(&op.src), &op.params, frame.as_ref());
-    let picked_region = match (&op.params, &op.src) {
-        // Contour's Selection pair is resolved as raw geometry below
-        // (its arm never asks for a region first); every other kind
-        // whose picks author the region takes selection_region's
-        // answer.
-        (params, SrcRef::Selection(items))
-            if selection_drives_region(params)
-                && !matches!(params, OpParams::Contour { .. } | OpParams::PlasmaProfile(_) | OpParams::WireContour(_)) =>
-        {
-            Some(selection_region(world, setup, items, params, &op.area))
+    let sketch_slot = super::slot_sketch::is_sketch_slot(world, &op.src, &op.params);
+    let sketch_mark = super::sketch_mark::resolve(world, &op.src, &op.params).transpose()?;
+    if sketch_mark.is_some() {
+        if stock_facets.as_ref().is_none_or(Vec::is_empty) {
+            return Err(GenError::Invalid("the sketch mark needs stock geometry for depth verification".into()));
         }
-        // A whole PART under the pocket family clears the stock around
-        // it, never the part's own section (issue #12).
-        // #1554: the STOCK as the source clears the stock around the
-        // setup's parts the same way, never the parts' own sections.
-        (params, src @ SrcRef::Stock) => super::area::stock_pocket(world, setup, src, params, frame.as_ref()),
-        (params, src) => whole_model_pocket(world, setup, src, params, frame.as_ref()),
+        if op.area.has_boundary_edits() {
+            return Err(GenError::Invalid("area boundaries cannot clip sketch mark strokes - pick the chains or layers to mark".into()));
+        }
+    }
+    let sketch_chamfer = super::chamfer_sketch::is_sketch_chamfer(world, &op.src, &op.params);
+    let picked_region = if sketch_mark.is_some() || sketch_chamfer || super::contour_sketch::is_sketch_contour(world, &op.src, &op.params) {
+        None
+    } else if super::area_sketch::is_sketch_area(world, &op.src, &op.params) {
+        Some(super::area_sketch::resolve_region(world, &op.src, &op.params))
+    } else if sketch_slot {
+        // #1868: sketch picks bound the slot (`slot_bound`); the region
+        // is the authored stadium, as for a typed slot on the stock.
+        matches!(op.params, OpParams::TrochoidalSlot { .. }).then(|| region_core(&material, &op.params, frame.as_ref(), Ok(0.0)))
+    } else {
+        match (&op.params, &op.src) {
+            // Contour's Selection pair is resolved as raw geometry below
+            // (its arm never asks for a region first); every other kind
+            // whose picks author the region takes selection_region's
+            // answer.
+            (params, SrcRef::Selection(items))
+                if selection_drives_region(params)
+                    && !matches!(
+                        params,
+                        OpParams::Contour { .. }
+                            | OpParams::PlasmaProfile(_)
+                            | OpParams::WaterjetProfile(_) | OpParams::LaserProfile(_)
+                            | OpParams::WireContour(_)
+                            | OpParams::Chamfer2D { .. }
+                    ) =>
+            {
+                Some(selection_region(world, setup, items, params, &op.area))
+            }
+            // A whole PART under the pocket family clears the stock around
+            // it, never the part's own section (issue #12).
+            // #1554: the STOCK as the source clears the stock around the
+            // setup's parts the same way, never the parts' own sections.
+            (params, src @ SrcRef::Stock) => super::area::stock_pocket(world, setup, src, params, frame.as_ref()),
+            (params, src) => whole_model_pocket(world, setup, src, params, frame.as_ref()),
+        }
     };
     // #1603: the keep law speaks exactly where that reading does.
     let around_part = super::keep_law::is_keep_kind(&op.params) && matches!(op.src, SrcRef::Entity(_)) && picked_region.is_some();
+    let wire_sketch = super::wire_sketch::selected(&op.src, &op.params)
+        .then(|| super::wire_sketch::resolve(world, op, op_name, &hs))
+        .transpose().map_err(GenError::Invalid)?;
     let wire_ruled = super::wire_ruled::picks_of(world, op);
+    let sketch_contour = if sketch_chamfer {
+        Some(super::chamfer_sketch::resolve_plan(world, &op.src, &op.params))
+    } else {
+        super::contour_sketch::is_sketch_contour(world, &op.src, &op.params)
+            .then(|| super::contour_sketch::resolve_plan(world, &op.src, &op.params))
+    };
     let contour_sel = match (&op.params, &op.src) {
-        // The plasma cut reads its picks the contour's way (#670):
-        // closed rings AND open runs, each cut as picked.
-        (OpParams::Contour { .. } | OpParams::PlasmaProfile(_) | OpParams::WireContour(_), SrcRef::Selection(items))
-            if wire_ruled.is_none() =>
+        // The plasma cut and 2D Chamfer read their picks the contour's
+        // way (#670, #2988): closed rings AND open runs, each cut as
+        // picked.
+        (
+            OpParams::Contour { .. }
+                | OpParams::PlasmaProfile(_)
+                | OpParams::WaterjetProfile(_) | OpParams::LaserProfile(_)
+                | OpParams::WireContour(_)
+                | OpParams::Chamfer2D { .. },
+            SrcRef::Selection(items),
+        )
+            if wire_ruled.is_none() && sketch_contour.is_none() && wire_sketch.is_none() =>
         {
             Some(selection_geometry_impl(world, setup, items, &op.params, None))
         }
@@ -269,10 +360,17 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
     };
     let slot_bound = match (&op.params, &op.src) {
         (OpParams::Slot { .. }, SrcRef::Selection(items)) if !items.is_empty() => Some(super::slot_pick::slot_bound_of(world, setup, items)),
+        (OpParams::TrochoidalSlot { .. }, SrcRef::Selection(items)) if sketch_slot => Some(super::slot_pick::slot_bound_of(world, setup, items)),
         _ => None,
     };
     let drive_chains = match &op.params {
         OpParams::MultiAxisContour { .. } => Some(drive_chains_of(world, op)),
+        // #2826: the flow band's guide chains ride the same slot -
+        // the WCS yaw turns them with the facets they lie on.
+        OpParams::RotaryFlow { .. } => Some(drive_chains_of(world, op)),
+        // #1888: the deburr's picked chains ride the same slot - the
+        // WCS yaw turns them with the facets they lie on.
+        OpParams::Deburr { exclude_edges, .. } | OpParams::MultiAxisDeburr { exclude_edges, .. } => Some(super::deburr_picks::chains_of(world, op, exclude_edges)),
         _ => None,
     };
     // #318: an op in a setup whose incoming stock must be carried across
@@ -291,17 +389,32 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
         analytic_stock = true;
     }
     let carried_overhang = carried.overhang;
-    let prior = match &op.params {
+    let prior_staged = match &op.params {
         OpParams::Pocket3D { .. } | OpParams::MultiAxisRough { .. } => {
-            // The mask the rest laws stand on, resolved NOW on the
-            // caller's thread; the Arc is so a run never clones a
-            // height field (Dexel is big, and borrowed anyway).
+            // The mask the rest laws stand on: its world reads NOW, on
+            // the caller's thread; its simulation in the job (#3035).
             Some(
-                crate::rest::prior_state(world, op_name, setup, tool.diameter * 0.5)
+                crate::rest::stage_prior(world, op_name, setup, tool.diameter * 0.5)
                     // #319: declared material past the carried grid is
                     // present - no mask, the declared stock is cut.
-                    .map(|p| if carried.distrust_prior { crate::rest::PriorState { grid: None, ..p } } else { p })
-                    .map(Arc::new),
+                    .map(|p| if carried.distrust_prior { p.without_grid() } else { p }),
+            )
+        }
+        // #2033: a 2D Pocket whose rest area is read from the previous
+        // operations takes the same grid (#1446: a 2D Adaptive too). The stock must be established:
+        // a tilted plane, or an earlier operation without a current
+        // toolpath, is refused by name. Declared material past a carried
+        // grid is no grid: the whole pocket stands.
+        p if super::rest_op::reads_previous_ops(p) => {
+            if frame.is_some() {
+                return Err(GenError::Invalid(format!("{op_name}: {}", super::rest_op::tilted_refusal(p))));
+            }
+            if let Some(why) = super::rest_op::previous_ops_refusal(world, op_name, setup) {
+                return Err(GenError::Invalid(format!("{op_name}: {why}")));
+            }
+            Some(
+                crate::rest::stage_prior(world, op_name, setup, tool.diameter * 0.5)
+                    .map(|p| if carried.distrust_prior { p.without_grid() } else { p }),
             )
         }
         _ => None,
@@ -331,8 +444,26 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
         if turned || predrilled { crate::rest::drills_ahead(world, op_name, setup) } else { Vec::new() };
     let turned_ahead = if turned { crate::rest::turned_ahead(world, op_name, setup) } else { Vec::new() };
     let area = area_ctx(world, op, tool.diameter * 0.5, &material, part_solid);
+    let avoid = if op.area.do_not_touch.is_default() {
+        None
+    } else if let Some(why) = do_not_touch_unsupported(op.params.kind()) {
+        Some(Err(GenError::Invalid(why)))
+    } else if let Some(why) = super::avoid::overlap_issue(
+        world,
+        &op.area.do_not_touch.picks,
+        Some(&op.src),
+        &op.area,
+    ) {
+        Some(Err(GenError::Invalid(why)))
+    } else {
+        Some(
+            super::avoid::collect_items(world, setup, &op.area.do_not_touch, frame.as_ref())
+                .map(|items| (items, op.area.do_not_touch.clearance)),
+        )
+    };
     // #388: the op's own setup's machine, active or not.
-    let machine_kind = crate::machine::kind_of_setup(world, setup);
+    // #3406: a part-in-spindle setup's work is a lathe's (the part turns).
+    let machine_kind = crate::part_in_spindle::work_kind(world, setup);
     // The lathe spindle law (issue #62): every kind that turns about the
     // fitted axis - the turning family, and the lathe's axial Drill -
     // must have that axis ON the spindle the post programs (world Z
@@ -363,6 +494,12 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
         .and_then(|m| m.axis(2))
         .and_then(crate::machine::AxisLimits::program_travel)
         .map(|(lo, hi)| wcs_origin[2] + lo.max(hi));
+    let z_stroke = mounted
+        .as_ref()
+        .and_then(|m| m.axis(2))
+        .and_then(crate::machine::AxisLimits::program_travel)
+        .map(|(lo, hi)| (hi - lo).abs())
+        .filter(|s| s.is_finite());
     let sinker_gap = match &op.params {
         OpParams::SinkerBurn(p) => Some(super::sinker_op::burn_gap(world, setup, p)),
         // #545: the side burn's gap, once its allowance holds under it.
@@ -395,6 +532,7 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
         material,
         frame,
         hs,
+        radial,
         stock_facets,
         stock_aabb,
         analytic_stock,
@@ -402,9 +540,14 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
         section_z,
         picked_region,
         contour_sel,
+        sketch_contour,
+        sketch_mark,
         drive_chains,
         slot_bound,
-        prior,
+        rotary_picks: super::rotary_picks::picks_of(world, op),
+        finish_picks: super::finish_picks::picks_of(world, op),
+        prior: None,
+        prior_staged,
         verify_prior,
         drills_ahead,
         turned_ahead,
@@ -416,6 +559,7 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
         fixture_names,
         unread_steel,
         z_ceiling,
+        z_stroke,
         workholding,
         fixture_meshes,
         rotary_axis,
@@ -424,17 +568,32 @@ pub fn collect_job(world: &World, op: &Operation, op_name: &str) -> Result<GenJo
         keep_parts: super::keep_law::parts_in_stock(world, setup, &op.params, part_solid),
         neighbour_parts: super::keep_law::neighbour_parts(world, setup, &op.params, &op.src, part_solid),
         area,
+        avoid,
         wcs_origin,
         spindle_note,
+        part_off_side,
+        post_order: super::first_traverse_posed::post_order(world, setup, &op.params),
         carried_overhang,
         wire,
         wire_ruled,
+        wire_sketch,
         sinker_gap,
         sinker_pass,
         sinker_wear,
         unit: crate::units::of(world),
         wcs_yaw,
     })
+}
+
+impl GenJob {
+    /// #3035: cut the staged rest grid into `prior`. `run_job` calls it
+    /// first, so the stock simulation runs on the job's own thread; an
+    /// error stays stored for the arm that reads the grid.
+    pub(super) fn settle_prior(&mut self) {
+        if let Some(staged) = self.prior_staged.take() {
+            self.prior = Some(staged.and_then(crate::rest::StagedPrior::simulate).map(Arc::new));
+        }
+    }
 }
 
 /// The old `region_for_src`'s law told without a world: the picks' answer when

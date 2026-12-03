@@ -30,14 +30,16 @@
 use std::f64::consts::PI;
 
 use crate::cl::{MoveKind, PathBuilder, Toolpath};
-use crate::entry::Entry3D;
+use crate::entry::{Entry3D, helix_radius_refusal};
 use crate::geo2d::{Loop, Point2, Region};
 use crate::geometry::Point3;
 use crate::links::Links;
 
 use super::bore_core::{CORE_TOL, MAX_BORE_RINGS, bore_ring_count, max_bore_diameter};
+use super::bore_helix::{self, BoreStrategy};
 use super::face::GenError;
 use super::levels::{Cert, Motion, run_levels};
+use super::pass_start::{PassStart, StartSide};
 
 /// One finished round hole the ride is paid to. `xy`/`radius` are the
 /// model's wall; `floor_z` is where the rim's bottom edge stops.
@@ -93,6 +95,10 @@ pub struct BoreParams {
     pub tolerance: f64,
     pub entry: Entry3D,
     pub helix_radius: f64,
+    /// Rings (the ladder) or one helix per hole (#2830). A helical bore
+    /// reads `stepdown` as its pitch (Z per turn) and ignores `entry`,
+    /// `helix_radius` and the level links: it has one level.
+    pub strategy: BoreStrategy,
     /// Level transitions and links (M11.2 C/D) within each hole's
     /// ladder; [`Links::PLANAR`] is every earlier bore.
     pub links: Links,
@@ -158,10 +164,13 @@ impl BoreParams {
             return Err(GenError::Invalid("retract plane sits inside the material".into()));
         }
         self.links.validate().map_err(|e| GenError::Invalid(e.into()))?;
+        // #4704: the one helix law, for the entry too (it read only the
+        // transition, so a Helix entry of radius 0 plunged). The fit is
+        // the ladder's, per hole, against the room.
+        if let Some(why) = helix_radius_refusal(self.entry, &self.links, self.helix_radius, None) {
+            return Err(GenError::Invalid(why));
+        }
         for h in &self.holes {
-            if self.links.transition == Some(Entry3D::Helix) && self.helix_radius <= 0.0 {
-                return Err(GenError::Invalid("helix radius must be positive".into()));
-            }
             if h.radius <= 0.0 {
                 return Err(GenError::Invalid("hole radius must be positive".into()));
             }
@@ -198,6 +207,12 @@ impl BoreParams {
                     ),
                     mouth,
                 ));
+            }
+            // #2830: a helix has its own floor and slope doors; the ring
+            // plan's budget does not apply to it.
+            if self.strategy != BoreStrategy::Rings {
+                bore_helix::check(self, h, mouth)?;
+                continue;
             }
             let through = h.through.then_some(self.through_allowance);
             if bore_ring_count(h.radius, self.tool_diameter, self.corner_radius, self.stock_to_leave, through).is_none() {
@@ -247,7 +262,23 @@ fn ring_loop(center: Point2, rho: f64, climb: bool) -> Vec<Point2> {
 /// the recognition's own frame). Returns `Ok(empty)` never: every hole
 /// passed validation, so every hole earns moves.
 pub fn bore(p: &BoreParams) -> Result<Toolpath, GenError> {
+    bore_started(p, PassStart::Auto)
+}
+
+/// [`bore`] with the shared pass order (#3360): `Auto` is [`bore`] byte
+/// for byte; `Outside` cuts each level's wall ring first and walks in;
+/// `Inside` is the centre-out order (the disk has no inner wall).
+pub fn bore_started(p: &BoreParams, pass_start: PassStart) -> Result<Toolpath, GenError> {
     p.validate()?;
+    if let Some(why) = bore_helix::helical_pass_start_refusal(p.strategy, pass_start) {
+        return Err(GenError::Invalid(why));
+    }
+    if let Some(why) = bore_helix::helical_entry_refusal(p.strategy, p.entry) {
+        return Err(GenError::Invalid(why));
+    }
+    if let BoreStrategy::Helical { spring_pass } = p.strategy {
+        return finished(bore_helix::ride(p, spring_pass)?);
+    }
     let r = p.tool_diameter * 0.5;
     let mut motion = Motion::new(p.clearance_z, p.retract_z, p.feed, p.plunge_feed);
     if p.entry != Entry3D::Plunge {
@@ -263,7 +294,21 @@ pub fn bore(p: &BoreParams) -> Result<Toolpath, GenError> {
         .with_arc_radius(p.tool_diameter)
         .with_links(p.links, p.helix_radius)
         .with_ring_zig();
+    // The user chose a ramp or a helix: a small ring takes the many legs its
+    // angle needs. A plunge bore keeps the 64-leg law, so a cutter that may
+    // not plunge into solid is still refused by name (#1036), not ramped.
+    if p.entry != Entry3D::Plunge {
+        motion = motion.with_zig_legs(crate::links::MAX_BORE_ZIG_LEGS);
+    }
     let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, p.clearance_z));
+    // #3360/#3402: Outside cuts each level's wall ring first, a full tool
+    // width along the hole wall in uncut stock. The family warning law
+    // names that cut in the path notes, never silently.
+    if pass_start == PassStart::Outside
+        && let Some(note) = StartSide::from(pass_start).wall_first_note()
+    {
+        b.note(note);
+    }
 
     for h in &p.holes {
         let rc = h.radius - (r + p.stock_to_leave);
@@ -294,7 +339,16 @@ pub fn bore(p: &BoreParams) -> Result<Toolpath, GenError> {
             .ok_or_else(|| GenError::Invalid("bore radial plan exceeds its floor reach or ring budget".into()))?;
         let mut passes = Vec::with_capacity(count * 2);
         let mut prev = h.xy;
-        for k in 1..=count {
+        // #3360: ring `k` (1 the innermost, `count` the wall ring) sits
+        // `count - k` offsets in from the wall; the disk has no hole of
+        // its own. Auto and Inside keep the centre-out walk; Outside cuts
+        // the wall ring first and walks in. Each level still dives at the
+        // centre, so the entry law does not change.
+        let mut order: Vec<usize> = (1..=count).collect();
+        if pass_start == PassStart::Outside {
+            order.reverse();
+        }
+        for k in order {
             let rho = rc * (k as f64 / count as f64);
             let ring = ring_loop(h.xy, rho, p.climb);
             let Some(&start) = ring.first() else {
@@ -305,7 +359,7 @@ pub fn bore(p: &BoreParams) -> Result<Toolpath, GenError> {
             prev = start;
         }
         // #871: a part-way refusal hands back the holes bored so far.
-        let zs = super::levels::cut_levels_under(h.top_z, p.links.approach.stock_top, bottom, p.stepdown).map_err(|e| e.with_ghost_moves(b.moves()))?;
+        let zs = super::equal_steps::cut_levels_for(h.top_z, &p.links.approach,bottom, p.stepdown).map_err(|e| e.with_ghost_moves(b.moves()))?;
         // Each hole's own entry surface is its top of cut (M11.3 B).
         if h.top_z.is_finite() {
             motion.top_z = h.top_z.min(motion.clearance_z);
@@ -322,7 +376,12 @@ pub fn bore(p: &BoreParams) -> Result<Toolpath, GenError> {
         b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, p.clearance_z), None);
     }
 
-    let path = b.finish();
+    finished(b.finish())
+}
+
+/// The doors every finished bore passes, either strategy: the approach
+/// law and the finite horizon.
+fn finished(path: Toolpath) -> Result<Toolpath, GenError> {
     if let Some(why) = crate::approach::refusal(&path) {
         // #261 part 3: the moves built so far ride the refusal, display-only.
         return Err(GenError::Invalid(why).with_ghost(&path));

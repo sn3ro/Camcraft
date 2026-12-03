@@ -74,15 +74,16 @@ pub fn selection_account(
     items: &[GeoSel],
     params: &OpParams,
 ) -> (Vec<String>, Option<String>) {
-    // A probe's pick seeds a touch, it bounds no region (#171).
-    if let Some(account) = super::probe_account(world, items, params) {
+    // A probe's pick seeds a touch, it bounds no region (#171; the
+    // seed reads the setup frame: #2285).
+    if let Some(account) = super::probe_account(world, setup, items, params) {
         return account;
     }
     // One walk per input, not per frame (#2248): the memo keys on the
     // picks, the parameters and every world read of the walk. Other
     // refusals stay `region_of`'s and generation's to make, with detail;
     // notes stay as far as the walk got.
-    let a = super::selection_memo::answer(world, setup, items, params);
+    let a = super::selection_memo::answer(world, setup, &SrcRef::Selection(items.to_vec()), params);
     (a.notes, a.refusal)
 }
 
@@ -91,6 +92,7 @@ pub fn selection_account(
 /// whose picked face is too steep are refused before a costly generation.
 /// Other errors stay with generation (an open run mid-pick is normal while
 /// building a chain edge by edge).
+/// A pocket-family selection of DXF sketch chains is judged by `area_sketch` (#1867).
 #[must_use]
 pub fn selection_refusal(
     world: &World,
@@ -101,6 +103,12 @@ pub fn selection_refusal(
     let SrcRef::Selection(items) = src else {
         return None;
     };
+    // #1867: picked DXF sketch chains of a pocket-family op are judged by
+    // the same resolver that Generate uses. An open chain or a partial
+    // overlap is refused here, at the pick, by name.
+    if super::area_sketch::is_sketch_area(world, src, params) {
+        return super::area_sketch::account(world, src, params).1;
+    }
     let facing_face = matches!(params, OpParams::Face { .. })
         && items.iter().any(|g| matches!(g.feature, FeatureSel::Face(_)));
     if !(pocket_family(params) || facing_face) || items.is_empty() {

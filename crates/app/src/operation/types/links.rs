@@ -4,7 +4,7 @@
 //! parameter model over standard CAM link strategies (`camcraft_motion`'s
 //! `links.rs` names the sources); no vendor material.
 
-use crate::links::Links;
+use crate::links::{FeedStart, Links};
 
 use super::params::OpParams;
 
@@ -43,6 +43,26 @@ impl OpParams {
             | OpParams::MultiAxisRough { links, .. } => Some(links),
             _ => None,
         }
+    }
+
+    /// Only 2D Contour and Pocket apply a stated feed start. Offset
+    /// and Adaptive also use the pocket planner, so scope the runtime
+    /// copy here while keeping the saved approach value intact.
+    pub(in crate::operation) fn generation_links(&self) -> Links {
+        let mut links = self.links().copied().unwrap_or_else(|| self.default_links());
+        if !matches!(self, Self::Contour { .. } | Self::Pocket { .. }) {
+            links.approach.feed_start = FeedStart::Auto;
+        }
+        links
+    }
+
+    /// The stepdown this op's depth ladder walks between `top` and
+    /// `bottom` (#2012): the generator's own reading of the ladder mode,
+    /// so a region built at the ladder's planes meets the planes cut. A
+    /// kind without links keeps `stepdown`.
+    #[must_use]
+    pub fn ladder_stepdown(&self, top: f64, bottom: f64, stepdown: f64) -> f64 {
+        self.links().map_or(stepdown, |l| crate::machining2d::ladder_stepdown(&l.approach, top, bottom, stepdown))
     }
 
     /// The links a kind posted before M11.2 - what a file without the

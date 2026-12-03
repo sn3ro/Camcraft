@@ -11,34 +11,38 @@
 //! catalog law). Written clean-room from that geometry, no vendor
 //! material; the CL convention (moves carry TIP positions) is this
 //! codebase's own, so the posted Z is the corner depth.
+//! A positive tip offset (`minimum_cone_radius`) moves the cone axis
+//! toward air and lowers the virtual tip so the selected band remains
+//! tangent to that same face.
 //!
 //! The path is one closed circuit per picked loop at one constant Z -
-//! `top_z - width * tan(angle_deg)`, the derived floor the operation
-//! states instead of carrying - entered by the axial dive trace and
-//! the slot post (a chamfer ride has no bounded air beside the start
-//! the entry arms could certify against: the wall is the start).
+//! `top_z - (minimum_cone_radius + width) * tan(angle_deg)`, the virtual
+//! tip the moves carry. The authored edge-break depth remains
+//! `width * tan(angle_deg)`. The zero-radius ride keeps its old path.
 //! The congruence doors (the tool's cone, its reach) stand in the
 //! app's dispatch where the Tool is visible; here the law is stated
 //! on the face alone. Prime Directive: refused before cut, never
 //! approximated.
 
 use crate::cl::{EdgeBreak, MoveKind, PathBuilder, Toolpath};
-use crate::geo2d::{Loop, Point2};
+use crate::geo2d::{Loop, Point2, Region};
 use crate::geometry::Point3;
 
+use super::arcs::{ARC_FIT_TOL, fit_arcs_sided};
 use super::face::GenError;
-use super::levels::{Motion, run_levels};
+use super::levels::{Motion, run_level_walks};
 
 /// One chamfer ride's numbers. `top_z` is the plane the chamfer's wide
-/// end opens in (the picked edge's top); the corner depth follows from
-/// it and is never an independent input - that is what makes the
-/// operation's floor a law, not a second promise.
+/// end opens in (the picked edge's top); both the authored break depth
+/// and virtual cone-tip depth follow from it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChamferParams {
     /// Horizontal extent of the chamfer face in the top plane.
     pub width: f64,
     /// The face's angle from that plane, degrees in (0, 90).
     pub angle_deg: f64,
+    /// Inner radius of the selected cone band, measured from its axis.
+    pub minimum_cone_radius: f64,
     pub clearance_z: f64,
     /// Hop plane; validated at or above `top_z`, never the corner -
     /// between the corner and the top the wall still stands.
@@ -51,7 +55,8 @@ pub struct ChamferParams {
     /// counter-clockwise; conventional reverses each loop.
     pub climb: bool,
     /// The picked region is a bore's air (Side Inside), not the part's
-    /// material: which side of each stored loop the material stands on.
+    /// material: which side of each boundary the operation selected.
+    /// False is the generator's Outside law for both Auto and Outside.
     pub inside: bool,
 }
 
@@ -74,6 +79,16 @@ impl ChamferParams {
         if self.width <= 0.0 {
             return Err(GenError::Invalid("chamfer width must be positive".into()));
         }
+        if !self.minimum_cone_radius.is_finite() {
+            return Err(GenError::Invalid(
+                "tip offset must be finite".into(),
+            ));
+        }
+        if self.minimum_cone_radius < 0.0 {
+            return Err(GenError::Invalid(
+                "tip offset must be non-negative".into(),
+            ));
+        }
         if !(0.0..90.0).contains(&self.angle_deg) {
             return Err(GenError::Invalid(
                 "chamfer angle must be between 0 and 90 degrees".into(),
@@ -91,32 +106,62 @@ impl ChamferParams {
         Ok(())
     }
 
-    /// The corner depth the ride posts - the derived floor, stated in
-    /// one place so the panel, the door and the path cannot disagree.
+    /// The depth of the authored edge break.
+    #[must_use]
+    pub fn break_depth(&self) -> f64 {
+        if self.minimum_cone_radius == 0.0 {
+            // Preserve the legacy subtraction and its rounding in EdgeBreak
+            // metadata and the open-wall probes, not just in move positions.
+            self.top_z - self.tip_z()
+        } else {
+            self.width * self.angle_deg.to_radians().tan()
+        }
+    }
+
+    /// The lower edge of the authored chamfer, on the selected wall.
     #[must_use]
     pub fn corner_z(&self) -> f64 {
-        self.top_z - self.width * self.angle_deg.to_radians().tan()
+        if self.minimum_cone_radius == 0.0 {
+            self.tip_z()
+        } else {
+            self.top_z - self.break_depth()
+        }
+    }
+
+    /// The virtual cone tip that the CL move carries.
+    #[must_use]
+    pub fn tip_z(&self) -> f64 {
+        self.top_z
+            - (self.minimum_cone_radius + self.width)
+                * self.angle_deg.to_radians().tan()
     }
 }
 
 /// Chamfer every loop of the picked region: one circuit per loop, in
-/// `|area|` order for determinism (trace's ordering law), at the
-/// corner depth. The centers ride the loops exactly - the tip is on
-/// the wall, the generatrix on the face - so no offset exists to get
-/// wrong, and a picked edge that is not the chamfer's own wall is
-/// caught by the stock simulation, not papered over here.
+/// `|area|` order for determinism (trace's ordering law), at the virtual
+/// cone-tip depth. A positive radius offsets the ride on the selected
+/// air side; zero takes the old path without an offset call.
 pub fn chamfer(region: &crate::geo2d::Region, p: &ChamferParams) -> Result<Toolpath, GenError> {
+    chamfer_with_tolerance(region, p, ARC_FIT_TOL)
+}
+
+/// Chamfer a closed region using the operation's tolerance for fitting circular feed moves.
+pub fn chamfer_with_tolerance(
+    region: &crate::geo2d::Region,
+    p: &ChamferParams,
+    tolerance: f64,
+) -> Result<Toolpath, GenError> {
     p.validate()?;
     if region.is_empty() {
         return Err(GenError::Empty("empty chamfer region".into()));
     }
     let mut loops: Vec<&Loop> = region.loops().iter().collect();
     loops.sort_by(|x, y| y.area().abs().total_cmp(&x.area().abs()));
-    let z = p.corner_z();
+    let z = p.tip_z();
     if !z.is_finite() {
-        return Err(GenError::Invalid("corner depth left the finite horizon".into()));
+        return Err(GenError::Invalid("virtual cone tip left the finite horizon".into()));
     }
-    let mut passes: Vec<Vec<Point2>> = Vec::with_capacity(loops.len());
+    let mut original: Vec<Vec<Point2>> = Vec::with_capacity(loops.len());
     for l in &loops {
         // A stored loop keeps its region on the left: the material for a
         // boss edge (climb reverses it), the bore's air for an Inside
@@ -125,14 +170,79 @@ pub fn chamfer(region: &crate::geo2d::Region, p: &ChamferParams) -> Result<Toolp
         if let Some(&start) = pass.first() {
             pass.push(start);
         }
-        passes.push(pass);
+        original.push(pass);
     }
+    let passes = if p.minimum_cone_radius == 0.0 {
+        original.clone()
+    } else {
+        let distance = if p.inside {
+            -p.minimum_cone_radius
+        } else {
+            p.minimum_cone_radius
+        };
+        let offset = region.offset(distance).map_err(|e| {
+            GenError::Invalid(format!(
+                "the tip offset of {} mm failed: {e}",
+                p.minimum_cone_radius
+            ))
+        })?;
+        if offset.is_empty() || offset.loops().len() != loops.len() {
+            return Err(GenError::Invalid(format!(
+                "the tip offset of {} mm folds, disappears, or changes the selected loop count; pick a smaller offset or a gentler boundary",
+                p.minimum_cone_radius
+            )));
+        }
+        // Loop count alone misses a narrow branch (or inlet) disappearing
+        // while its parent loop survives. Undo the offset with sharp joins:
+        // this restores ordinary inset corners without rounding them away.
+        // Every span of every original boundary must survive that round trip.
+        // Two round-join flattenings (5 um each) and the micron lattice are
+        // the only allowance; the chamfer width must never hide a lost span.
+        let restored = offset.offset_sharp(-distance)?;
+        let restored_edges: Vec<Vec<Point2>> = restored
+            .loops()
+            .iter()
+            .map(|l| {
+                let mut edge = l.points().to_vec();
+                if let Some(&first) = edge.first() {
+                    edge.push(first);
+                }
+                edge
+            })
+            .collect();
+        let surviving = Region::sweep(&restored_edges, 0.011)?;
+        for edge in &original {
+            if !surviving.clip_polyline(edge, false)?.is_empty() {
+                return Err(GenError::Invalid(format!(
+                    "the tip offset of {} mm loses a selected boundary span; pick a smaller offset or a gentler boundary",
+                    p.minimum_cone_radius
+                )));
+            }
+        }
+        let mut shifted: Vec<&Loop> = offset.loops().iter().collect();
+        shifted.sort_by(|x, y| y.area().abs().total_cmp(&x.area().abs()));
+        shifted
+            .iter()
+            .map(|l| {
+                let mut pass: Vec<Point2> =
+                    super::ring::walked(l.points(), p.climb == p.inside, false);
+                if let Some(&start) = pass.first() {
+                    pass.push(start);
+                }
+                pass
+            })
+            .collect()
+    };
 
     let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, p.clearance_z));
     // The one level the ride owns: not a ladder - the cone's
     // generatrix meets the wall at exactly one depth.
     let motion = Motion::new(p.clearance_z, p.retract_z, p.feed, p.plunge_feed);
-    run_levels(&mut b, &passes, &[z], &motion, None, None, None);
+    let fit_tolerance = tolerance.min(ARC_FIT_TOL);
+    let walks: Vec<_> = passes.iter()
+        .map(|pass| fit_arcs_sided(pass, fit_tolerance, Some(p.climb)))
+        .collect();
+    run_level_walks(&mut b, &passes, &[z], &motion, Some(&walks), None, None);
     let cur = b.at();
     b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, p.clearance_z), None);
 
@@ -145,11 +255,11 @@ pub fn chamfer(region: &crate::geo2d::Region, p: &ChamferParams) -> Result<Toolp
     // numbers - never read back off the moves, so the sim judges the
     // ride against the promise.
     let slope = p.angle_deg.to_radians().tan();
-    path.breaks = passes
+    path.breaks = original
         .iter()
         .map(|pass| EdgeBreak {
             edge: pass.iter().map(|q| Point3::new(q.x, q.y, p.top_z)).collect(),
-            depth: p.top_z - z,
+            depth: p.break_depth(),
             slope,
             volume: None,
         })

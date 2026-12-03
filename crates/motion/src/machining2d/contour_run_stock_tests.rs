@@ -27,8 +27,9 @@ fn params() -> ContourParams {
         tab_height: 0.0,
         entry: crate::entry::Entry3D::Plunge,
         helix_radius: 1.0,
-        blend_turns: false,
+        blend_turns: false, blend_radius: None,
         links: crate::links::Links::PLANAR,
+        picks: crate::path_picks::PathPicks::default(),
     }
 }
 
@@ -76,6 +77,25 @@ fn each_side_stands_the_tool_one_radius_off_the_line() {
             assert!((lo - 3.0).abs() < 1e-3 && (hi - 3.0).abs() < 1e-3, "{side:?}: min {lo} max {hi}");
             assert!(feeds(&path).iter().all(|q| (q.y > 35.0) == above), "{side:?}");
             assert!(path.notes.iter().any(|n| n.contains("open run on the stock")), "{:?}", path.notes);
+        }
+    }
+}
+
+#[test]
+fn an_offset_stock_run_refuses_unproved_source_start_picks() {
+    for side in [Side::Outside, Side::Inside, Side::Auto] {
+        for climb in [true, false] {
+            let mut p = params();
+            p.climb = climb;
+            let path = contour_open_run_sided(&north(), &p, side, &stock, &part).expect("offset run");
+            let cutter = path.moves.iter().find(|m| m.kind == MoveKind::Plunge).expect("plunge").to;
+            for q in [north()[0], Point2::new(cutter.x, cutter.y)] {
+                p.picks.start = vec![crate::path_picks::PathPick::xy(q)];
+                let e = contour_open_run_sided(&north(), &p, side, &stock, &part)
+                    .expect_err("source mapping is not proved");
+                let msg = e.to_string();
+                assert!(msg.contains("start point") && msg.contains("source endpoint mapping"), "{msg}");
+            }
         }
     }
 }

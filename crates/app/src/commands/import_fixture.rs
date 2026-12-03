@@ -21,8 +21,9 @@ use crate::setup;
 
 /// The landing half: a spawn or an update of the named model.
 enum Landing {
-    Fresh(ImportModel),
-    Update(UpdateModel),
+    Fresh(Box<ImportModel>),
+    /// Boxed: an update also holds the facets and solids it replaced (#917).
+    Update(Box<UpdateModel>),
 }
 
 pub struct ImportFixture {
@@ -60,14 +61,17 @@ impl ImportFixture {
             crate::plate::mount::Unmounts::default()
         };
         let landing = match existing {
-            Some(_) => Landing::Update(
+            Some(_) => Landing::Update(Box::new(
                 UpdateModel::new(world, &name, import.mesh)?
                     .with_fidelity(import.coarse_mm)
+                    .with_file_tolerance(import.file_tolerance)
                     .with_hole(import.hole.clone())
                     .with_budget(import.facet_budget)
-                    .with_step_source(import.step_source.clone()),
-            ),
-            None => Landing::Fresh(import),
+                    .with_step_source(import.step_source.clone())
+                    .with_source(import.source.clone())
+                    .with_source_faces(import.source_faces.clone()),
+            )),
+            None => Landing::Fresh(Box::new(import)),
         };
         Ok(ImportFixture {
             name,
@@ -96,12 +100,13 @@ impl ImportFixture {
         &self.name
     }
 
-    /// What an update changed (`None` for a fresh import).
+    /// What an update changed (`None` for a fresh import), with the picks
+    /// that followed their SolidCraft names and each that could not (#3915).
     #[must_use]
     pub fn update_summary(&self) -> Option<String> {
         match &self.landing {
             Landing::Fresh(_) => None,
-            Landing::Update(u) => Some(u.changes().describe()),
+            Landing::Update(u) => Some(u.summary()),
         }
     }
 }

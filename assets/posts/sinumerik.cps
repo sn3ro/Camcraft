@@ -13,6 +13,7 @@ minimumRevision = 1;
 extension = "nc";
 setCodePage = "utf-8";
 capabilities = 1; // reference contract: integer feature mask (bit 1 = milling)
+axisInversion = true; // verified on the engine's mirrored stream for a flipped WCS X/Y and an inverted machine X/Y (#2475): trace equivalence test + golden
 coolantModes = true; // reads PARAM Coolant (#112/#150): the engine refuses non-Flood ops for a post without it
 afterModes = true; // reads PARAM AfterOperation (#110): the engine refuses a stop or home ask for a post without it
 workOffsetIndex = true; // reads PARAM WorkOffset as the 1-based offset number (#931)
@@ -20,6 +21,12 @@ workOffsetMax = 6;      // G54..G57, G505, G506 (#934); more G505+ frames need t
 wcsRotation = true;        // #760: writes ROT RPL=.. / ROT in Control mode from PARAM WcsYaw & WcsRotationMode
 programUnits = "mm inch"; // #902: writes the document's unit (postOptions.Units), G710 / G700
 endUnits = "G700 G710";   // #2189: switches end units before M2 when asked
+// #1389: 840D Fundamentals, section 3.2.4: semicolon to block end.
+explains = "semi";
+explainWords = {
+  G700: "INCH LENGTHS AND FEEDS", G710: "MM LENGTHS AND FEEDS",
+  G505: "WORK OFFSET 5", G506: "WORK OFFSET 6", G58: "", G59: ""
+};
 
 // Determinism law: no timestamps, no randomness - the same stream
 // always posts to the same text (golden files depend on it).
@@ -39,9 +46,11 @@ var coolant = "";
 var coolantAsk = "flood";  // the section's PARAM Coolant (#112), flood when unstated
 var afterAsk = "";         // the section's PARAM AfterOperation (#110), none when unstated
 var setupNext = null;      // #1647: null means no marker; a cleaned name may be empty
+var dOff = false;          // #4144: a G53 retract wrote D0 - the next section selects the D again
 var homedAt = -1;          // linesWritten() just after a trip home (#504): onClose skips its own home when nothing followed
 var coolantOp = "";        // the section's OperationName, for refusals (#150)
 var sectionOpen = false;
+var wcsFlip = "";          // #1649: the flipped WCS axes ("X", "Y", "XY") - the engine mirrored the section
 var smoothTol = 0;          // #616: the section's PARAM Smoothing, mm (0: none asked)
 var smoothMode = "";        // #616: "finish" or "rough"
 var smoothActive = false;   // #616: this section wrote its smoothing words
@@ -79,6 +88,23 @@ function ff(v) {  // a feed: whole mm/min, or in/min at two decimals
 function ni(v) { return has(v) ? String(Math.round(v)) : "0"; }
 function w(letter, v) { return has(v) ? letter + fu(v) : ""; }
 function fw(v) { return has(v) ? "F" + ff(v) : ""; }
+// #3699: a tap feed is pitch x rpm, kept at 0.001 mm/min by the stream, and
+// the control cuts the pitch F / S. G84 writes the feed at three mm or four
+// inch decimals; a tap whose written F and S do not hold the pitch to 0.01
+// percent is refused by name.
+function tapFeed(v) { return fu(v); }
+function tapPitchHolds(feed) {
+  var speed = Math.round(sRpm);
+  var written = Number(fu(feed)) * (inch ? 25.4 : 1);
+  var want = sRpm > 0 ? feed / sRpm : 0;
+  var got = speed > 0 ? written / speed : 0;
+  if (!(want > 0 && Math.abs(got - want) / want <= 1e-4)) {
+    msg("canned cycle G84 (tap)" + (coolantOp ? " in operation " + coolantOp : "") + " feed " + feed + " mm/min at " + sRpm +
+      " rpm posts as F" + tapFeed(feed) + " S" + speed + " - refused: the written pitch differs by more than 0.01 percent");
+    return false;
+  }
+  return true;
+}
 function block(words) {  // one numbered line per block - the DIN law
   var a = [];
   for (var i = 0; i < words.length; i++) {
@@ -86,11 +112,14 @@ function block(words) {  // one numbered line per block - the DIN law
   }
   if (a.length > 0) {
     nLine += 10;
-    writeln("N" + nLine + " " + a.join(" "));
+    var line = "N" + nLine + " " + a.join(" "), c = explain(a);
+    if (c && line.length + 1 + c.length <= 80) line += " " + c;
+    writeln(line);
   }
 }
 function xyz(p) { return [wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ)]; }
 function wo(letter, v, o) { return has(v) ? letter + fu(v - o) : ""; }
+function arcWord(k, v) { return wo(k, v, k === "X" ? orgX : (k === "Y" ? orgY : orgZ)); }  // #3442: a position word as written, for arcFate
 function msg(s) {  // counted warning where the host offers message()
   if (typeof message === "function") message(s); else writeln("; " + s);
 }
@@ -238,6 +267,8 @@ function joinDash(parts) {  // the non-empty parts, " - " between
   return a.join(" - ");
 }
 function note(s) { writeln("; " + s); }
+// Program notes use this dialect without truncating the stated bound.
+function onComment(s) { note(commentText(s)); }
 function commentParam(name, value) {
   if (name === "SetupName") setupName = clean(value);
   else if (name === "OperationName") opName = clean(value);
@@ -291,6 +322,18 @@ function mpfName(said) {
   }
   return t;
 }
+// The machine's inverted linear axes (#375): the engine has mirrored the
+// stream into the controller's frame, and the header says so, one note
+// for each axis. A standard machine lists none.
+function invertedNotes() {
+  var a = (typeof machine !== "undefined" && machine && machine.invertedAxes) || [];
+  var where = { X: "LEFT", Y: "TOWARD THE FRONT", Z: "DOWN" };
+  for (var i = 0; i < a.length; i++) {
+    var l = String(a[i]);
+    note("MACHINE " + l + "+ MOVES " + (where[l] || "THE OTHER WAY") + " - INVERTED AXIS");
+  }
+}
+
 function onOpen() {
   inch = typeof postOptions !== "undefined" && postOptions.Units === "inch";
   var nm = (typeof machine !== "undefined" && machine.name) || "CAMCRAFT";
@@ -298,6 +341,7 @@ function onOpen() {
   if (said) writeln("%_N_" + mpfName(said) + "_MPF");
   var t = said || clean(nm) || "CAMCRAFT"; // #594: cleaned
   writeln("; " + (progNumbered() ? "PROGRAM " + progNo() + " - " + t : t));
+  invertedNotes();
   var z = safeZ();
   if (z !== null && z !== 0) note("SAFE RETRACT G53 Z" + fu(z) + " - STATED BY THE MACHINE");
 }
@@ -333,7 +377,7 @@ function safeZ() {
 // Cutter radius compensation in the control (#39; DIN 66025 / ISO 6983
 // G41 left / G42 right / G40 cancel, and the family's published
 // programming fundamentals: the radius is the ACTIVE cutting edge's -
-// the D the tool call already selected (T n D n) - so no D word rides
+// the D the tool call already selected (T n D1, dWord) - so no D word rides
 // the engage block; the approach NORM runs straight to the first point
 // and stands the tool perpendicular to the path tangent at that start
 // point, the start-up the generator's lead law assumes - stated on the
@@ -357,7 +401,7 @@ function onRadiusCompensation(side) {
   compD = "";
   compOn = true;
   if (properties.CompensationType === "wear" && !compNoted) {
-    block(["; WEAR COMP - D" + ni(tNo) + " HOLDS THE WEAR DELTA ONLY, NOT THE TOOL RADIUS"]);
+    block(["; WEAR COMP - " + dWord() + " HOLDS THE WEAR DELTA ONLY, NOT THE TOOL RADIUS"]);
     compNoted = true;
   }
 }
@@ -395,6 +439,7 @@ function onParameter(name, value) {
   else if (name === "OriginX" && has(value)) orgX = Number(value);
   else if (name === "OriginY" && has(value)) orgY = Number(value);
   else if (name === "OriginZ" && has(value)) orgZ = Number(value);
+  else if (name === "WcsFlip") wcsFlip = String(value || "");
   else if (name === "WcsYaw" && has(value)) wcsYaw = Number(value);
   else if (name === "WcsRotationMode") wcsRotMode = String(value || "");
 }
@@ -412,6 +457,36 @@ function onSpindleSpeed() {
   }
 }
 
+// #4143: the D word of the tool call. 840D sl Fundamentals 12/2018,
+// section 6.6 (pp. 82-83): D selects an offset data block of the ACTIVE
+// tool. With "D number = cutting edge number" each tool has D1..D12, so a
+// one-edge milling cutter is D1 - D<T> selects an edge that a high tool
+// number does not have (an alarm, or no length). A control set to free D
+// numbers states `tooling.d_number: "tool-number"` in its machine file.
+var dRuleRefused = false;
+function dWord() {
+  var r = (typeof machine !== "undefined" && machine && machine.dNumber) || "first-edge";
+  if (r === "tool-number") return "D" + ni(tNo);
+  if (r !== "first-edge" && !dRuleRefused) {
+    dRuleRefused = true;
+    msg("machine tooling.d_number " + r + " - this post writes first-edge (D1) or tool-number (D = T) only");
+  }
+  return "D1";
+}
+
+// #4144: every G53 retract is a rapid (G53 is not a motion word: after a
+// G1 the move would run at the feed, after G2/G3 the control alarms) and
+// deselects the tool offset in the same block. 840D sl Fundamentals
+// 12/2018: G53 suppresses only the frames (section 9.1 p. 151, section
+// 13.10 p. 358), D0 deactivates the tool offsets (section 6.6 p. 82), and
+// the manual's own program example retracts with "G0 G53 X.. Z.. D0"
+// (section 4.4, pp. 54-55). So the Z word is the spindle reference
+// point's machine height, not the tool tip's.
+function retractZ(z) {
+  block(["G0", "G53", "Z" + fu(z), "D0"]);
+  dOff = true;
+}
+
 function onToolChange(number, name) {
   toolName = clean(name);
   tNo = number;
@@ -420,7 +495,7 @@ function onToolChange(number, name) {
 
 // The preamble closes over everything a raw motion line needs to be a
 // legal program: plane, offsets, tool, spindle, coolant. The tool call
-// selects tool and geometry together (T n D n) - no G43 word exists
+// selects tool and geometry together (T n D1, dWord) - no G43 word exists
 // in this family.
 // #616: per-operation smoothing, only when the document turned it on
 // (the stream then carries PARAM Smoothing / SmoothingMode). Siemens CYCLE832 high-speed settings: tolerance plus _ROUGH/_FINISH.
@@ -445,20 +520,30 @@ function startPreamble() {
   // stopped before its first move, whatever the tool change did.
   var probeStop = spindleWait && !(sRpm > 0);
   opNotes();
+  // #1649: the operator reads why every sign on a flipped axis is the other one.
+  if (wcsFlip) note("WCS " + wcsFlip.split("").join(" AND ") + " FLIPPED - PROGRAM MIRRORED");
   // #901: G710 - metric for lengths AND feeds (the family's published
   // programming manual: G71 switches only geometric data, so F would
   // still read in the basic system's unit; G710 switches both). Stated
   // in the opening block before any motion, whatever the control's
   // basic system or the last program left modal. #902: the unit is the
   // document's - an inch program states G700, inch for lengths and
-  // feeds alike, by the same law.
-  block(["G17", inch ? "G700" : "G710", "G90", wcsWord, "G40", "G80"]);
+  // feeds alike, by the same law. #4150: state G94 in the preamble.
+  block(["G17", inch ? "G700" : "G710", "G90", "G94", wcsWord, "G40", "G80"]);
   planeG = 17;              // the preamble states the plane
   if (toolWait) {
     toolNote();
-    block(["T" + ni(tNo), "D" + ni(tNo), "M6"]);
+    block(["T" + ni(tNo), dWord(), "M6"]);
     xyUnknown = true;          // #1633: the first traverse states its height again
     toolWait = false;
+    dOff = false;
+  } else if (dOff) {
+    // #4144: a retract left D0 active with the same tool in the spindle;
+    // select its offset again before any motion, and the first traverse
+    // states its height (the length applies on the first Z move, section 6.6).
+    block([dWord()]);
+    xyUnknown = true;
+    dOff = false;
   }
   if (spindleWait && sRpm > 0) {   // a touch probe (#173) states no spindle
     block(["S" + ni(sRpm), "M3"]);
@@ -492,7 +577,7 @@ function afterOp() {
     // #1647: lift Z before inviting the operator to re-clamp the part.
     var setupZ = safeZ();
     if (setupZ === null) return;
-    block(["G0", "G53", "Z" + fu(setupZ)]);
+    retractZ(setupZ);
     note("SETUP CHANGE - NEXT: " + (next || "UNNAMED SETUP"));
   }
   if (ask === "optional-stop") { block(["M1"]); return; }
@@ -500,7 +585,7 @@ function afterOp() {
   if (ask === "home") {
     var z = safeZ();            // refused (named once): no Z lift, so no XY move either
     if (z === null) return;
-    block(["G0", "G53", "Z" + fu(z)]);   // machine coordinates, Z first (onClose's law)
+    retractZ(z);               // machine coordinates, Z first (onClose's law)
     block(["G0", "G53", "X0", "Y0"]);
     homedAt = linesWritten();
     return;
@@ -534,7 +619,7 @@ function endPreamble() {
 }
 
 function onSection() { seatKnown = false; startPreamble(); }
-function onSectionEnd() { endPreamble(); hopZ = null; clearZ = null; }  // #1028, #1633: the next section states its own planes
+function onSectionEnd() { endPreamble(); wcsFlip = ""; hopZ = null; clearZ = null; }  // #1028, #1633: the next section states its own planes
 
 // ------------------------------------------------------------- motions
 // While a canned-cycle group is open its expanded hole chain is the
@@ -640,6 +725,9 @@ function onLinear() {
 function onCircular() {
   startPreamble();
   compRefuse("an arc");
+  // #3442: an arc whose written ends coincide is no arc block (arcFate, PRELUDE).
+  var fate = arcFate(arcWord, arcIncOf(fu));  // #3474: I J K are increments from the start
+  if (fate !== "arc") { if (fate === "linear") onLinear(); return; }
   if (!tiltOk(properties) || chainCut()) return;
   if (spindleStopped("arc move " + (properties.CircularDirection === "CW" ? "G2" : "G3"))) return;
   var p = properties;
@@ -752,6 +840,7 @@ function onCycle() {
     return;
   }
   if (spindleStopped("canned cycle " + g)) return;
+  if (g === "G84" && !tapPitchHolds(Number(p.FeedRate))) return;
   if (!xyFirst(p.X, p.Y, p.R, false)) return;  // #1633: refused - the move is not written
   cycleSeat(p);
   var words = [g, wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), wo("R", p.R, orgZ)];
@@ -765,8 +854,11 @@ function onCycle() {
   // Manual (SINUMERIK ONE / 840D sl / 828D, 07/2021), section 6.3, lists
   // no P in its G73 and G83 formats; an unverified G73 dwell is refused
   // above (#2354). G84 and G85 dwells are refused above (#2357).
-  if (ms > 0 && g !== "G73" && g !== "G84") words.push("P" + ms);
-  words.push(fw(p.FeedRate));
+  // #1480: Siemens ISO dialects Function Manual (07/2021), table 6-1,
+  // page 95, gives G89 dwell in milliseconds. Section 6.3.1 says cycle
+  // parameters are modal: write P0 when a Back bore has no dwell.
+  if ((ms > 0 && g !== "G73" && g !== "G84") || g === "G89") words.push("P" + ms);
+  words.push(g === "G84" ? "F" + tapFeed(p.FeedRate) : fw(p.FeedRate));
   block(words);
   cycX = p.X; cycY = p.Y; cycR = p.R;
   seatKnown = true;
@@ -904,7 +996,7 @@ function onClose() {
   // home) already is the program-end home - written once, not twice.
   if (linesWritten() !== homedAt) {
     var z = safeZ();
-    if (z !== null) block(["G53", "Z" + fu(z)]);
+    if (z !== null) retractZ(z);   // #4144: G0, and D0 like every G53 retract
   }
   var u = endUnitsWord();
   if (u) block([u]);

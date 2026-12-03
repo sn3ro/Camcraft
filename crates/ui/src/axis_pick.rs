@@ -107,11 +107,7 @@ fn mode_of(by: AxisBy) -> GeoPick {
 /// Start collecting picks for `axis` of `setup`: Edge mode for an edge,
 /// Vertex mode for two points. The lay-on-a-plane draft stops.
 pub fn arm(state: &mut State, setup: &str, axis: InPlaneAxis) {
-    state.plane_pick = None;
-    state.cylinder_pick = None; // #771
-    state.origin_pick = None; // #771
-    state.points_pick = None; // #555: one draft collects at a time
-    crate::wcs_pick::disarm(state); // #701: one draft collects at a time
+    crate::pick_collectors::activate(state, crate::pick_collectors::Collector::Axis);
     let d = draft_for(state, setup);
     d.picking = Some(axis);
     let by = d.by(axis);
@@ -230,7 +226,7 @@ pub fn take(state: &mut State, pick: GeoSel) {
     let by = d.by(axis);
     let setup = d.setup.clone();
     let refuse = |what: &str| format!("{setup}: {words} is {what} - {} takes {}", axis.label(), by.noun());
-    let status = match (by, pick.feature) {
+    let status = match (by, &pick.feature) {
         (AxisBy::Edge, FeatureSel::Chain(_)) => {
             d.slot(axis).picks = vec![pick];
             format!("{setup}: {words} picked for {}", axis.label())
@@ -254,6 +250,7 @@ pub fn take(state: &mut State, pick: GeoSel) {
         }
         (_, FeatureSel::Face(_) | FeatureSel::Patch(_)) => refuse("a face (a face sets no direction)"),
         (AxisBy::Edge, FeatureSel::Vertex(_)) => refuse("a point"),
+        (_, FeatureSel::SketchChain(_) | FeatureSel::SketchLayer(_)) => refuse("a DXF sketch pick"),
     };
     state.status = status;
 }

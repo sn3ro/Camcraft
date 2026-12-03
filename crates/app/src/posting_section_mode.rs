@@ -17,6 +17,7 @@ pub fn classify(params: &OpParams, path: &Toolpath) -> Option<SectionMode> {
         | OpParams::Pocket { .. }
         | OpParams::Adaptive2D { .. }
         | OpParams::Offset2D { .. }
+        | OpParams::VCarve { .. }
         | OpParams::Engrave { .. }
         | OpParams::Chamfer2D { .. }
         | OpParams::Circular { .. }
@@ -37,7 +38,10 @@ pub fn classify(params: &OpParams, path: &Toolpath) -> Option<SectionMode> {
         | OpParams::MultiAxisRough { .. }
         | OpParams::RotaryContour { .. }
         | OpParams::RotaryParallel { .. }
-        | OpParams::RotaryOffset { .. } => {
+        | OpParams::RotaryOffset { .. }
+        // The flow band turns the work about the stated axis on
+        // every pass (#2826): simultaneous, the twins' answer.
+        | OpParams::RotaryFlow { .. } => {
             if post::dialect::states_live_tool(path) {
                 None
             } else {
@@ -53,7 +57,7 @@ pub fn classify(params: &OpParams, path: &Toolpath) -> Option<SectionMode> {
         | OpParams::Thread { .. }
         | OpParams::Probe { .. } => Some(SectionMode::ThreeAxis),
 
-        OpParams::Deburr { .. } => {
+        OpParams::Deburr { .. } | OpParams::MultiAxisDeburr { .. } => {
             let leans = path
                 .moves
                 .iter()
@@ -86,9 +90,10 @@ pub fn classify(params: &OpParams, path: &Toolpath) -> Option<SectionMode> {
         | OpParams::MultiPassTurning { .. }
         | OpParams::FormTurning { .. }
         | OpParams::BoringTurning { .. }
-        | OpParams::PlasmaProfile(_)
+        | OpParams::PlasmaProfile(_) | OpParams::WaterjetProfile(_) | OpParams::LaserProfile(_)
         | OpParams::WireContour(_)
         | OpParams::SinkerBurn(_)
+        | OpParams::SlotUndercut(_)
         | OpParams::SinkerSideBurn(_) => None,
     }
 }
@@ -118,9 +123,10 @@ mod tests {
             feed: 500.0,
             plunge_feed: 100.0,
             climb: true,
-            blend_turns: false,
+            blend_turns: false, blend_radius: None,
             holes: FaceHoles::default(),
             tilt,
+            picks: Default::default(),
         }
     }
 
@@ -137,6 +143,7 @@ mod tests {
         );
         let sim = OpParams::Flow5D {
             tolerance: 0.1,
+            chord_tolerance: None,
             stepover: Some(2.0),
             clearance_z: Height::fixed(20.0),
             retract_z: None,
@@ -149,6 +156,7 @@ mod tests {
             lag_deg: 0.0,
             max_tilt_deg: 45.0,
             shank_avoid: false,
+            picks: Default::default(),
         };
         assert_eq!(classify(&sim, &empty), Some(SectionMode::Simultaneous5Axis));
 
@@ -164,16 +172,23 @@ mod tests {
         live_path.moves.push(m);
         let rotary_op = OpParams::RotaryContour {
             tolerance: 0.05,
+            chord_tolerance: None,
             clearance_z: Height::fixed(25.0),
             retract_z: None,
             top_z: Height::fixed(15.0),
             bottom_z: Height::fixed(10.0),
+            clearance_r: None,
+            retract_r: None,
+            top_r: None,
+            bottom_r: None,
             feed: 400.0,
             plunge_feed: 100.0,
             climb: true,
             lead_deg: 0.0,
             lag_deg: 0.0,
             max_tilt_deg: 45.0,
+            stated_axis: None,
+            picks: Default::default(),
         };
         assert_eq!(classify(&rotary_op, &empty), Some(SectionMode::Simultaneous5Axis));
         assert_eq!(classify(&rotary_op, &live_path), None);

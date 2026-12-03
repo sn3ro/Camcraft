@@ -7,6 +7,7 @@ description = "Mach4";
 vendor = "Camcraft";
 extension = "nc";
 capabilities = 1;
+axisInversion = true; // verified on the engine's mirrored stream for a flipped WCS X/Y and an inverted machine X/Y (#2475): trace equivalence test + golden
 programUnits = "mm inch";
 explains = "paren";
 coolantModes = true;
@@ -14,6 +15,7 @@ afterModes = true;
 workOffsetIndex = true;
 workOffsetMax = 254;
 millSpindleReverse = true;
+uprightReturn = true; // #3477: a section after a tilted section retracts and indexes A/C to zero before its first X/Y traverse; pinned by upright_after_tilt.rs
 
 declaredOptions = {
   safeRetract: {
@@ -49,12 +51,13 @@ var coolantAsk = "flood", coolantOp = "", coolant = "", afterAsk = "", setupNext
 
 var toolWait = false, spindleWait = false, spindleOn = false, isFirstTool = true;
 var sectionOpen = false, kindProbe = false, probeSection = false;
+var wcsFlip = "";  // #1649: the flipped WCS axes ("X", "Y", "XY") - the engine mirrored the section
 var clearZ = null, hopZ = null, xyUnknown = true, traverseRefused = false, retractRefused = false;
 var justRetracted = false, homedAt = -1;
 
 var planeG = 17;
 var inCycle = false, cycleSig = "", seatKnown = false, cycX = 0, cycY = 0, cycR = 0;
-var smoothTol = 0, smoothMode = "";
+var smoothTol = 0, smoothMode = "", smoothNamed = false;
 var compG = "", compD = "", compOn = false, wearNoted = false;
 var probeBase = 100;
 
@@ -69,6 +72,8 @@ function who() { return opName ? "operation " + opName + ": " : (coolantOp ? "op
 function msg(s) { if (typeof message === "function") message(s); else writeln("(MSG: " + s + ")"); }
 function clean(s) { return String(s || "").replace(/[()]/g, " ").replace(/\s+/g, " ").trim(); }
 function note(s) { if (s) block(["(" + clean(s) + ")"]); }
+// Program notes use this dialect without truncating the stated bound.
+function onComment(s) { note(commentText(s)); }
 function block(ws) {
   var xs = [];
   for (var i = 0; i < ws.length; i++) if (ws[i]) xs.push(ws[i]);
@@ -97,6 +102,20 @@ function fu(mm) { return trimDec(inch ? mm / 25.4 : mm, inch ? 4 : 3, true); }
 function fa(deg) { return trimDec(deg, 3, true); }
 function ff(mmMin) { return "F" + trimDec(inch ? mmMin / 25.4 : mmMin, inch ? 2 : 1, false); }
 function fn(mm) { return trimDec(inch ? mm / 25.4 : mm, inch ? 4 : 3, false); }
+// #3701: compare the tap pitch with the F/S words the control reads.
+function tapPitchHolds(feed) {
+  var speed = Math.round(sRpm);
+  var writtenFeed = Number(fn(feed)) * (inch ? 25.4 : 1);
+  var want = feed / sRpm;
+  var got = speed > 0 ? writtenFeed / speed : 0;
+  var error = Math.abs(got - want) / want;
+  if (!(error <= 1e-4)) {
+    msg(who() + "canned cycle G84 (tap) feed " + feed + " mm/min at " + sRpm + " rpm posts as F" + fn(feed) + " S" + speed +
+      " - refused: the written pitch differs by more than 0.01 percent");
+    return false;
+  }
+  return true;
+}
 function eps() { return inch ? "0.0005" : "0.005"; }
 function minusU(expr, mm) {
   var v = Number(fn(mm));
@@ -349,7 +368,11 @@ function onOpen() {
     block(["(MACHINE " + ax + "+ MOVES " + (dirDesc[ax] || "THE OTHER WAY") + " - INVERTED AXIS)"]);
   }
   block([inch ? "G20" : "G21"]);
-  block(["G90", "G94", "G91.1", "G40", "G49", "G17", "G64"]);
+  // #4522: Mach4 keeps the canned cycles in a modal group of their own
+  // (Mach4 Mill G-code Programming Guide, safe-start block): a G00 or G01
+  // does not end a cycle that MDI or a stopped program left active, so
+  // the start block states G80.
+  block(["G90", "G94", "G91.1", "G40", "G49", "G80", "G17", "G64"]);
   checkSafeRetractZ();
 }
 
@@ -384,6 +407,7 @@ function onParameter(name, value) {
   else if (name === "OriginX" && has(value)) orgX = Number(value);
   else if (name === "OriginY" && has(value)) orgY = Number(value);
   else if (name === "OriginZ" && has(value)) orgZ = Number(value);
+  else if (name === "WcsFlip") wcsFlip = String(value || "");
 }
 
 function onSpindleSpeed() {
@@ -439,6 +463,14 @@ function startPreamble() {
   if (setupName && setupName !== setupSaid) { note("SETUP: " + setupName); setupSaid = setupName; }
   if (opName) note("OPERATION: " + opName + (opKind ? " - " + opKind : "") + " - " + wcsWord);
   opName = ""; opKind = "";
+  // #1649: the operator reads why every sign on a flipped axis is the other one.
+  if (wcsFlip) note("WCS " + wcsFlip.split("").join(" AND ") + " FLIPPED - PROGRAM MIRRORED");
+  // #4522: the safe-start block of each section, before its tool change.
+  // A restart at a tool change runs from here, so the plane, the offset,
+  // the compensation cancel and the cycle cancel are stated again before
+  // the M6 macro and the first move.
+  block(["G17", "G90", wcsWord, "G40", "G80"]);
+  planeG = 17;
   if (toolWait) {
     if (spindleOn) { block(["M5"]); spindleOn = false; }
     if (coolant) { block(["M9"]); coolant = ""; }
@@ -456,7 +488,6 @@ function startPreamble() {
     toolWait = false;
     if (sRpm > 0) spindleWait = true;
   }
-  block(["G90", wcsWord]);
   if (spindleWait && sRpm > 0) {
     block(["S" + ni(sRpm), spinRev ? "M4" : "M3"]);
     spindleOn = true;
@@ -474,6 +505,17 @@ function startPreamble() {
     coolant = nextCoolant;
     if (coolant) block([coolant]);
   }
+  smoothOn();
+}
+
+function smoothOn() {
+  if (!(smoothTol > 0) || smoothNamed) return;
+  note("SMOOTHING NOT WRITTEN - MACH4 G64 HAS NO TOLERANCE");
+  smoothNamed = true;
+}
+function smoothOff() {
+  smoothTol = 0;
+  smoothMode = "";
 }
 
 function restorePlane() {
@@ -517,8 +559,9 @@ function onSectionEnd() {
     compG = ""; compD = ""; compOn = false;
   }
   wearNoted = false;
-  smoothTol = 0; smoothMode = "";
+  smoothOff();
   sectionOpen = false;
+  wcsFlip = "";
   seatKnown = false;
   hopZ = null; clearZ = null;
   coolantAsk = "flood";
@@ -724,6 +767,15 @@ function onCircular() {
   var qS = transformPt(pose, cfg, sx, sy, sz);
   var qC = transformPt(pose, cfg, cx, cy, cz);
   var qE = transformPt(pose, cfg, num(p.X, 0), num(p.Y, 0), num(p.Z, 0));
+  // #3442: an arc whose written ends coincide is no arc block (arcFate,
+  // PRELUDE), judged on the machine-frame words this block writes.
+  var pt3 = function (q) { return { X: q[0], Y: q[1], Z: q[2] }; };
+  var fate = arcFateOf({
+    plane: machPlaneG === 18 ? "XZ" : (machPlaneG === 19 ? "YZ" : "XY"),
+    ccw: (cw !== flipDir) === false,
+    start: pt3(qS), end: pt3(qE), center: pt3(qC), rotary: false
+  }, function (k, v) { return fu(v); }, arcIncOf(fu));  // #3474: I J K from the start
+  if (fate !== "arc") { if (fate === "linear") onLinear(); return; }
   var centerWs = [];
   if (machPlaneG === 17) centerWs = ["I" + fu(qC[0] - qS[0]), "J" + fu(qC[1] - qS[1])];
   else if (machPlaneG === 18) centerWs = ["I" + fu(qC[0] - qS[0]), "K" + fu(qC[2] - qS[2])];
@@ -777,7 +829,9 @@ function onCycle() {
     }
     g = "G84";
   } else if (p.CycleType === "BORE") g = "G86";
-  else if (p.CycleType === "BACKBORE") g = "G89";
+  // #4142: a back-bore with no dwell is G85 (feed in, feed out): a G89
+  // with no P word would leave the dwell to the control's modal P.
+  else if (p.CycleType === "BACKBORE") g = secDwell > 0 ? "G89" : "G85";
   else if (p.CycleType === "REAM") g = "G85";
   else { msg(who() + "canned cycle " + p.CycleType + " is not supported by Mach4 post"); return; }
 
@@ -790,6 +844,7 @@ function onCycle() {
     return;
   }
   if (spindleStopped("canned cycle " + g)) return;
+  if (g === "G84" && !tapPitchHolds(Number(p.FeedRate))) return;
   var pose = preparePose(p, true);
   if (!pose) return;
   var cfg = trunnionCfg;
@@ -805,8 +860,8 @@ function onCycle() {
     block(["G99"]);
     var ws = [g, "X" + fu(qBot[0]), "Y" + fu(qBot[1]), "Z" + fu(qBot[2]), "R" + fu(qR[2])];
     if ((p.CycleType === "PECK" || p.CycleType === "DEEP") && has(p.Q) && Number(p.Q) > 0) ws.push("Q" + fu(Number(p.Q)));
-    if (secDwell > 0 && (g === "G82" || g === "G89")) ws.push("P" + trimDec(secDwell, 3, false));
-    ws.push(ff(Number(p.FeedRate)));
+    if (secDwell > 0 && (g === "G82" || g === "G89")) ws.push("P" + trimDec(secDwell, 3, true));
+    ws.push(g === "G84" ? "F" + fn(Number(p.FeedRate)) : ff(Number(p.FeedRate)));
     block(ws);
     cycleSig = sig;
   }

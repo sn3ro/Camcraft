@@ -15,7 +15,7 @@
 //! whether a number participates, mirroring the checker's law that
 //! `None` checks nothing and a zero is not a ceiling.
 
-use egui::{ComboBox, DragValue, TextEdit, Ui, Window};
+use egui::{ComboBox, DragValue, TextEdit, Ui};
 use camcraft_app::machine::{self, AxisDirection, Coolant, Kind, Machine};
 use camcraft_app::units::Unit;
 
@@ -23,14 +23,14 @@ use super::{fields, pages};
 use crate::state::{CommandKind, State};
 
 /// The open window's whole state: the draft and where it was mounted
-/// from. Ephemeral like `tool_editor` - never saved, never undoable;
+/// from. Ephemeral like `tool_shape_editor` - never saved, never undoable;
 /// the Apply it drives is.
 pub struct MachineEditor {
     pub path: String,
     pub machine: Machine,
 }
 
-const KIND_WORDS: [&str; 8] = [
+const KIND_WORDS: [&str; 9] = [
     "auto (axis inventory)",
     "mill",
     "lathe",
@@ -38,6 +38,8 @@ const KIND_WORDS: [&str; 8] = [
     "plasma",
     "wire_edm",
     "sinker_edm", "waterjet",
+    // #4081
+    "laser",
 ];
 
 pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
@@ -54,7 +56,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
     } else {
         format!("Machine: {}", ed.machine.model)
     };
-    Window::new(title)
+    super::window_chrome::window(ctx, title)
         .id(egui::Id::new("machine-editor"))
         .open(&mut open)
         .default_size([480.0, 560.0])
@@ -92,7 +94,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
                     }
                 }
                 ui.separator();
-                super::machine_grid::machine_grid(ui, "machine_editor_overview", &ed.machine, u, &[]);
+                super::machine_grid::machine_grid(ui, "machine_editor_overview", &ed.machine, u, &[], super::machine_grid::ROW_GAP);
             });
             ui.horizontal(|ui| {
                 if ui.button("Apply").clicked() {
@@ -137,6 +139,7 @@ fn draw_kind(ui: &mut Ui, m: &mut Machine) {
         Some(Kind::WireEdm) => 5,
         Some(Kind::SinkerEdm) => 6,
         Some(Kind::Waterjet) => 7,
+        Some(Kind::Laser) => 8,
         None => 0,
     };
     let before = idx;

@@ -52,6 +52,20 @@
 //! threading and slug laws never use it. Zero - the default - judges
 //! the facets as they stand.
 //!
+//! A constant taper against a meshed model (#3210): the generator lays
+//! the wire from the model's section at one height, and the facets at
+//! the other heights stand off the true wall by up to the model's
+//! chord tolerance. The caller states that chord as the verify
+//! tolerance (`taper_chord`), and the undercut law (`undercut`) judges
+//! the last pass under it: a move that cuts a drafted wall at one
+//! height must cut it at every height.
+//!
+//! Arcs read from a meshed model (#3215): a vertical cut whose arcs were
+//! read back from the facets passes between the facet chords and the
+//! true circle. The caller states the model's chord as the verify
+//! tolerance (`taper_chord`) for it too. The undercut law runs only for
+//! a cut that states a taper.
+//!
 //! Provenance: plain 2D distance and region geometry (point-segment
 //! distance, polygon booleans and the disc sweep of `geo2d`, clipper2)
 //! over the public wire EDM practice the umbrella #290 cites: the kerf
@@ -60,11 +74,17 @@
 //! region (die slug or punch). Our own code; no vendor post, control
 //! manual or CAM product behaviour was consulted.
 
+mod arcs;
 mod dist;
 mod finding;
 mod kerf;
 mod passes;
 mod slug;
+mod undercut;
+#[cfg(test)]
+mod arc_tests;
+#[cfg(test)]
+mod depth_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
@@ -77,10 +97,12 @@ mod tol_tests;
 use crate::cl::Toolpath;
 use crate::geo2d::{Point2, Region};
 
+pub use arcs::ARC_SAG;
 pub use finding::{slugs_said, WireFinding, WireUnder};
 pub use slug::Slug;
 
-use kerf::{gouge_at, polyline, Wire};
+use kerf::{polyline, Wire};
+use passes::Pass;
 
 /// How far (mm) the kerf may come under its offset to the product
 /// before the kerf law calls it a gouge: 0.1 um - the generator builds
@@ -95,6 +117,10 @@ pub const SLUG_AREA_TOL: f64 = 1e-3;
 /// on the report line, never silent.
 pub const OPEN_SKIP: &str = "start-hole and slug laws not applied (an open run is threaded in the air outside the stock and closes no slug)";
 
+/// Why a centre slit's kerf law holds nothing to judge (#3216): said
+/// on the report line, never silent.
+pub const CENTRE_SKIP: &str = "kerf law not applied (a centre slit burns both sides of the run by statement); the ends' clearance is judged";
+
 /// Which side of the cut is kept - stated by the operation, never read
 /// from the geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +132,9 @@ pub enum CutSide {
     /// An open run (#1109): the kerf on the stated left or right of
     /// travel, the model is the product, nothing is enclosed.
     Open,
+    /// A centre-line slit (#3216): the wire rides the run itself and
+    /// the kerf burns both sides - nothing is kept, nothing enclosed.
+    Centre,
 }
 
 impl CutSide {
@@ -115,6 +144,7 @@ impl CutSide {
             CutSide::Die => "die",
             CutSide::Punch => "punch",
             CutSide::Open => "open",
+            CutSide::Centre => "centre",
         }
     }
 }
@@ -161,6 +191,10 @@ pub struct WireJob<'a> {
     /// kerf may enter the model's facets and still pass the kerf law.
     /// 0 judges the facets as they stand.
     pub verify_tol: f64,
+    /// `verify_tol` is the model's chord tolerance (module head): a
+    /// constant-taper cut (#3210), whose undercut law runs under it, or a
+    /// vertical cut of arcs read from the facets (#3215).
+    pub taper_chord: bool,
 }
 
 /// The verdict: every refusal, and the pieces the cut frees at the
@@ -182,6 +216,8 @@ pub struct WireVerdict {
     /// The deepest kerf reading that tolerance let pass; `None` when no
     /// reading needed it.
     pub under: Option<WireUnder>,
+    /// `verify_tol` is the model's chord tolerance (#3210), not stated.
+    pub chord: bool,
 }
 
 /// The product's section at one height (module head): the model, or
@@ -225,6 +261,7 @@ pub fn judge(job: &WireJob<'_>) -> WireVerdict {
         return v;
     }
     v.verify_tol = tol;
+    v.chord = job.taper_chord;
     let wire = match polyline(job.path, job.taper) {
         Ok(p) => p,
         Err(why) => {
@@ -232,18 +269,26 @@ pub fn judge(job: &WireJob<'_>) -> WireVerdict {
             return v;
         }
     };
-    if job.side == CutSide::Open {
-        if !job.skim_offsets.is_empty() {
-            v.findings.push(WireFinding::Unreadable(
-                "an open run states skim passes - an open run is cut once, from the air to its run-out".into(),
-            ));
-            return v;
-        }
-        open(job, &wire, k, &mut v);
+    if matches!(job.side, CutSide::Open | CutSide::Centre) {
+        // An open run's skims (#3216 over #538): each pass is threaded
+        // anew in the air, a travel move marks each boundary, and each
+        // pass burns its own kerf at its own offset.
+        let passes = match passes::split_open(&wire, k, &job.skim_offsets) {
+            Ok(p) => p,
+            Err(why) => {
+                v.findings.push(WireFinding::Unreadable(why));
+                return v;
+            }
+        };
+        open(job, &wire, &passes, &mut v);
         return v;
     }
     // A tabbed cut's skims (#538 x #539) are not cut: the hold law
     // reads one pass's main cut and its cut-off.
+    if job.cutoff_from.is_some() && wire.has_arcs() {
+        v.findings.push(WireFinding::Unreadable("a tabbed cut holds arc moves - tabs are read on straight moves only".into()));
+        return v;
+    }
     if job.cutoff_from.is_some() && !job.skim_offsets.is_empty() {
         v.findings.push(WireFinding::Unreadable("a tabbed cut states skim passes - skims are cut on an untabbed profile only".into()));
         return v;
@@ -288,36 +333,53 @@ pub fn judge(job: &WireJob<'_>) -> WireVerdict {
     if let Some((clear, z)) = worst.filter(|(c, _)| *c < k - KERF_TOL) {
         v.findings.push(WireFinding::Threading { z, at: start, clear, need: k });
     }
+    if job.taper_chord {
+        gouge = gouge.map(WireFinding::under_chord);
+    }
+    // A burnout is cut vertical and never states a taper; nor does a
+    // vertical cut of arcs read from the facets (#3215).
+    if job.taper_chord && job.taper {
+        v.findings.extend(undercut::judge(&job.sections, |s| product(s, opening), &wire, &passes, tol));
+    }
     v.findings.extend(gouge);
     slug::judge(job, &wire, &passes, opening, &mut v);
     v
 }
 
 /// An open run (#1109, module head): the kerf law against the part at
-/// every height, both ends clear of the stock; no threading, no slug.
-fn open(job: &WireJob<'_>, wire: &Wire, k: f64, v: &mut WireVerdict) {
-    v.skipped = Some(OPEN_SKIP);
-    let mut worst: Option<(f64, f64, Point2)> = None;
+/// every height, both ends of every pass clear of the stock; no
+/// threading, no slug. A centre slit (#3216) burns both sides by
+/// statement, so its kerf law is not applied - said, never silent; the
+/// ends are still judged. With skims (#3216 over #538) each pass is
+/// judged at its own kerf offset and its own ends.
+fn open(job: &WireJob<'_>, wire: &Wire, passes: &[Pass], v: &mut WireVerdict) {
+    let centre = job.side == CutSide::Centre;
+    v.skipped = Some(if centre { CENTRE_SKIP } else { OPEN_SKIP });
+    let mut worst: Option<(f64, f64, Point2, f64)> = None;
     let mut gouge: Option<WireFinding> = None;
     for s in &job.sections {
-        let (found, under) = gouge_at(&Product::Part(&s.part), wire, k, s.z, job.verify_tol);
-        gouge = WireFinding::first_gouge(gouge, found);
-        v.under = WireUnder::deeper(v.under, under);
+        if !centre {
+            let (found, under) = passes::gouge_at(&Product::Part(&s.part), wire, passes, s.z, job.verify_tol);
+            gouge = WireFinding::first_gouge(gouge, found);
+            v.under = WireUnder::deeper(v.under, under);
+        }
         let Some(stock) = s.stock.as_ref() else { continue };
         // The ends where the wire stands at this height (a leaning
-        // wire's ends move with the plane).
+        // wire's ends move with the plane), each pass its own.
         let at = wire.at(s.z);
-        for e in [at.first(), at.last()].into_iter().flatten() {
-            let (clear, _) = dist::clearance(&Product::Part(stock), *e, *e);
-            if worst.is_none_or(|(c, _, _)| clear < c) {
-                worst = Some((clear, s.z, *e));
+        for pass in passes {
+            for e in [at.get(pass.first), at.get(pass.last)].into_iter().flatten() {
+                let (clear, _) = dist::clearance(&Product::Part(stock), *e, *e);
+                if worst.is_none_or(|(c, _, _, _)| clear < c) {
+                    worst = Some((clear, s.z, *e, pass.k));
+                }
             }
         }
     }
-    if let Some((clear, z, at)) = worst.filter(|(c, _, _)| *c < k - KERF_TOL) {
-        v.findings.push(WireFinding::OpenEndInStock { z, at, clear, need: k });
+    if let Some((clear, z, at, need)) = worst.filter(|(c, _, _, k)| *c < *k - KERF_TOL) {
+        v.findings.push(WireFinding::OpenEndInStock { z, at, clear, need });
     }
-    v.findings.extend(gouge);
+    v.findings.extend(if job.taper_chord { gouge.map(WireFinding::under_chord) } else { gouge });
 }
 
 fn product(s: &WireSection, opening: bool) -> Product<'_> {

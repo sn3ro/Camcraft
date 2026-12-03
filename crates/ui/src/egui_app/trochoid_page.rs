@@ -8,7 +8,9 @@
 //! Lazoglu 2007; Rauch, Duc & Hascoet 2009); no vendor material or text.
 
 use super::fields::*;
+use super::pass_start_row::no_pass_order_row;
 use camcraft_app::machining2d::{DEFAULT_MICROLIFT, TrochoidReturn};
+use camcraft_app::operation::TROCHOIDAL_SLOT_NO_PASS_ORDER;
 
 const RETURNS: [&str; 2] = ["Microlift", "Retract"];
 
@@ -33,6 +35,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         return_feed,
         plunge_feed,
         climb,
+        picks,
     } = params
     else {
         return;
@@ -55,6 +58,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             prop_row(ui, "Stepdown", |ui| num(ui, u, stepdown));
         });
     }
+    if tab == SEC_LEADS {
+        super::start_exit_rows::trochoidal_end_groups(ui, u, *a, *b, picks);
+    }
     if tab == SEC_PASSES {
         prop_row(ui, "Stock to leave", |ui| num(ui, u, stock_to_leave));
         prop_row(ui, "Forward step", |ui| num(ui, u, step));
@@ -72,6 +78,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             prop_row(ui, "Microlift height", |ui| num(ui, u, height));
         }
         prop_row(ui, "Smoothing radius", |ui| num(ui, u, smoothing));
+        no_pass_order_row(ui, "trochoid", TROCHOIDAL_SLOT_NO_PASS_ORDER);
     }
     if tab == SEC_FEEDS {
         prop_row(ui, "Cutting feed", |ui| num_feed(ui, u, feed));

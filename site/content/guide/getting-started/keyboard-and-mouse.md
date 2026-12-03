@@ -55,6 +55,21 @@ A plain click on empty space in model mode clears the selection. A
 right-click in the viewport does not open a menu; it starts a pan, so a
 right-click with no movement does nothing.
 
+## Move and rotate in the viewport bar
+
+With Move or Rotate handles active, hold **Shift** while dragging a
+handle to snap to the bar's **Snap** step. The initial move step is
+1 mm; the initial rotation step is 90 degrees. Change Snap to suit the
+job. Move distances follow the document's displayed units; angles use
+degrees.
+
+For a typed value, choose X, Y or Z in the viewport bar, enter a signed
+distance or angle, then press **Enter** or choose **Set**. With both
+handle sets visible, choose **Move value** or **Rotate value** first.
+The value is a relative move or turn, not an absolute coordinate. A valid
+entry uses the same undoable command as a handle drag. Invalid or
+non-finite input is refused without moving the part.
+
 ## Picking modifiers
 
 Picks in the viewport add to the open operation's geometry in Face, Edge and
@@ -86,6 +101,18 @@ stays free for its secondary-click meaning.
 | A setup's Operations row: Paste | Right-click the row | Same |
 | A ribbon operation button: pin or unpin it | Right-click the button | Same |
 | An error message line in a page or dialog: Copy message | Right-click the line | Same |
+
+## Screen readers and field order
+
+Each input on the operation pages has an accessible name for screen
+readers: the label of its row. The fields of an operation page follow the
+Tab and Enter field order. This includes the wire tab count and taper
+angle, the sinker orbit vectors and turns, the EDM condition, the deburr
+number of passes and the optimal load.
+
+In a narrow Properties pane, for example at 1280 x 720, the **Set**
+button of the STEP facet budget and the **Edit** button of the setup tool
+list stay in reach.
 
 ## Not bound yet
 

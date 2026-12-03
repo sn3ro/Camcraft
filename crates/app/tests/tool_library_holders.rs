@@ -13,8 +13,29 @@
 //! takes the ChangeTool gates, and holders off never clears a body.
 //! Provenance: our own tests over our own format and commands.
 //!
-//! Gate map (M4.4): covers app::tool_library, app::commands (tool_import),
-//! app::mcp (import_tool_library), app::script (importTools).
+//! #3897: the holder list's used-by count (`used_by`). #3644: the
+//! component table and assembly commands (`assembly_cmds`). #3645: the
+//! table and stacks in the project file (`component_files`), the user
+//! component library and its sync (`component_sync`), the `.camtools`
+//! version 8 export and import of components and stacks (`camtools_v8`).
+//! #3647: their MCP tools (`component_mcp`). #3898: the built-in ER
+//! collets (`builtin_collets`). #3646: multi-seat indexable cutters in
+//! the document (`multi_seat`). #3643: a turning tool from linked lathe
+//! components (`lathe_stack`).
+//! #3919: the built-in shrink-fit chucks (`builtin_shrink`).
+//! #4339: standalone tools converted to component stacks (`convert`), the
+//! posted program and holder outline they keep (`convert_outline`).
+//! #4340: the tool copy with its holder and stack (`duplicate_tool`).
+//! #4370: the tool rename with its operations (`rename_tool`).
+//! #4389: holder files, their import command and MCP tools (`holder_files`).
+//! Gate map (M4.4): covers app::tool_library, app::commands (tool_import, tool_assembly),
+//! app::mcp (import_tool_library), app::script (importTools), app::tool_body, app::tool_assembly,
+//! app::project (component_wire, assembly_wire), app::component_library, app::commands (component_sync),
+//! app::mcp (component_tools, assembly_tools, component_library_tools),
+//! app::commands (tool_duplicate), app::mcp (tool_duplicate),
+//! app::commands (tool_rename), app::mcp (tool_rename),
+//! app::commands (holder_file), app::mcp (holder_file_tools),
+//! app::tool_convert, app::commands (tool_convert), app::mcp (convert_tools).
 
 use camcraft_app::commands::{
     AddTool, CreateOperation, GenerateOperation, History, ImportMode, ImportReport, ImportTools, SetStock, SetToolBody,
@@ -33,6 +54,41 @@ use camcraft_app::tools::{Tool, ToolKind, catalog};
 use camcraft_app::world::new_world;
 use flecs_ecs::prelude::World;
 use serde_json::{Value, json};
+
+#[path = "tool_library_holders/used_by.rs"]
+mod used_by;
+#[path = "tool_library_holders/assembly_cmds.rs"]
+mod assembly_cmds;
+#[path = "tool_library_holders/component_files.rs"]
+mod component_files;
+#[path = "tool_library_holders/convert.rs"]
+mod convert;
+#[path = "tool_library_holders/convert_outline.rs"]
+mod convert_outline;
+#[path = "tool_library_holders/component_sync.rs"]
+mod component_sync;
+#[path = "tool_library_holders/component_mcp.rs"]
+mod component_mcp;
+#[path = "tool_library_holders/holder_shape_mcp.rs"]
+mod holder_shape_mcp;
+#[path = "tool_library_holders/builtin_collets.rs"]
+mod builtin_collets;
+#[path = "tool_library_holders/camtools_v8.rs"]
+mod camtools_v8;
+#[path = "tool_library_holders/multi_seat.rs"]
+mod multi_seat;
+#[path = "tool_library_holders/lathe_stack.rs"]
+mod lathe_stack;
+#[path = "tool_library_holders/lathe_stack_pad.rs"]
+mod lathe_stack_pad;
+#[path = "tool_library_holders/builtin_shrink.rs"]
+mod builtin_shrink;
+#[path = "tool_library_holders/duplicate_tool.rs"]
+mod duplicate_tool;
+#[path = "tool_library_holders/rename_tool.rs"]
+mod rename_tool;
+#[path = "tool_library_holders/holder_files.rs"]
+mod holder_files;
 
 const DRAWN: &str = "Six";
 const MESH: &str = "Four";
@@ -136,6 +192,15 @@ fn holders_off_lands_every_tool_bare_and_undo_restores() {
     assert_eq!(body_dto(&dst, DRAWN), body_dto(&src, DRAWN), "redo brings the body back");
 }
 
+/// Drop a definition's holder: its `body`, and (#2016) the `holder`
+/// reference a library holder is written as.
+fn bare_def(d: &mut Value) {
+    if let Some(o) = d.as_object_mut() {
+        o.remove("body");
+        o.remove("holder");
+    }
+}
+
 /// The file's `definition` of tool `n`, for corrupting.
 fn with_def(text: &str, n: &str, f: impl Fn(&mut Value)) -> String {
     let mut doc: Value = serde_json::from_str(text).expect("json");
@@ -153,9 +218,12 @@ fn a_malformed_or_ill_fitting_body_refuses_the_file_by_name() {
     let text = export_tool_library(&src).expect("export");
     let cases = [
         // Not a body at all.
-        with_def(&text, DRAWN, |d| d["body"] = json!({ "nonsense": 1 })),
+        with_def(&text, DRAWN, |d| {
+            bare_def(d);
+            d["body"] = json!({ "nonsense": 1 });
+        }),
         // A drawn outline that is no outline.
-        with_def(&text, DRAWN, |d| d["body"]["spun"] = json!([[0.0, 1.0, 0.0]])),
+        with_def(&text, MESH, |d| d["body"]["spun"] = json!([[0.0, 1.0, 0.0]])),
         // A mesh with no placement.
         with_def(&text, MESH, |d| {
             if let Some(o) = d["body"].as_object_mut() {
@@ -180,10 +248,8 @@ fn a_file_without_bodies_imports_as_before_and_the_skip_reads_bodies_only_when_o
     let (src, _) = source();
     let text = export_tool_library(&src).expect("export");
     // A pre-#889 file: no body keys at all.
-    let old = with_def(&with_def(&text, DRAWN, |d| { d.as_object_mut().map(|o| o.remove("body")); }), MESH, |d| {
-        d.as_object_mut().map(|o| o.remove("body"));
-    });
-    assert!(!old.contains("\"body\""));
+    let old = with_def(&with_def(&text, DRAWN, bare_def), MESH, bare_def);
+    assert!(!old.contains("\"body\"") && !old.contains("\"holder\""));
     let lib = parse_tool_library(&old).expect("an old file reads");
     assert_eq!(bodies_in(&lib), 0);
     // Into the source (bodied tools): a bare library tool matches on its
@@ -289,7 +355,7 @@ fn held_op_world() -> (World, History) {
     let params = OpParams::Face {
         holes: Default::default(),
         tilt: None,
-        blend_turns: false,
+        blend_turns: false, blend_radius: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
         cut_z: Height::fixed(19.5),
@@ -298,6 +364,7 @@ fn held_op_world() -> (World, History) {
         feed: 1200.0,
         plunge_feed: 300.0,
         climb: true,
+        picks: Default::default(),
     };
     h.execute(&w, CreateOperation::new(&w, "Face1", DRAWN, SrcRef::Stock, params).expect("op"));
     h.execute(&w, GenerateOperation::new(&w, "Face1").expect("generate"));
@@ -369,7 +436,7 @@ fn a_changed_body_in_update_and_replace_takes_the_change_gates() {
         // must fit the incoming record: flutes up into the holder refuse.
         let long = with_def(&text, DRAWN, |d| {
             d["flute_len"] = json!(200.0);
-            d.as_object_mut().map(|o| o.remove("body"));
+            bare_def(d);
         });
         let lib = parse_tool_library(&long).expect("a bare file reads");
         for holders in [false, true] {

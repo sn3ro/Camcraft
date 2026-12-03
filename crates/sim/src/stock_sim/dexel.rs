@@ -1,7 +1,7 @@
 //! Split from `stock_sim.rs` by M5.0.1; structure only.
 
 use super::dexel_arc::Atom;
-use super::kernel::{MAX_CELLS_PER_AXIS, StockError};
+use super::kernel::{cells_across, MAX_CELLS_PER_AXIS, StockError};
 use super::tiles::{Tile, TILE};
 
 use crate::cl::{Move, MoveKind};
@@ -18,9 +18,8 @@ pub struct Dexel {
     pub cell: f64,
     pub nx: usize,
     pub ny: usize,
-    /// The surface the whole grid started at: removal is counted from
-    /// here, so a column's removed depth is one subtraction, not a
-    /// history.
+    /// Initial upper plane. A laid cylinder uses its analytic section
+    /// for removal instead of this enclosing plane (#2758).
     pub stock_z: f64,
     /// Top of the material standing at each column, in `TILE`-squared
     /// boxes: `None` is "every cell at `stock_z`", a cut tile carries
@@ -30,6 +29,8 @@ pub struct Dexel {
     /// Continuous box/cut provenance for a later side turn. Direct grid
     /// edits clear it; the validated program and clip paths preserve it.
     pub(super) history: Option<std::sync::Arc<super::carry_history::History>>,
+    /// Exact initial vertical sections of a horizontal cylinder (#2758).
+    pub(super) laid: Option<super::laid_cylinder::LaidCylinder>,
 }
 
 impl Dexel {
@@ -43,8 +44,7 @@ impl Dexel {
         {
             return Err(StockError::Invalid("stock box and cell must be finite, box non-empty, cell positive".into()));
         }
-        let nx = ((x1 - x0) / cell).ceil() as usize;
-        let ny = ((y1 - y0) / cell).ceil() as usize;
+        let (nx, ny) = (cells_across(x1 - x0, cell), cells_across(y1 - y0, cell));
         if nx == 0 || ny == 0 || nx > MAX_CELLS_PER_AXIS || ny > MAX_CELLS_PER_AXIS {
             return Err(StockError::Invalid(format!(
                 "grid would be {nx}x{ny} cells; at most {MAX_CELLS_PER_AXIS} per axis"
@@ -58,6 +58,7 @@ impl Dexel {
             ny,
             stock_z: top_z,
             tiles: vec![None; nx.div_ceil(TILE) * ny.div_ceil(TILE)],
+            laid: None,
             history: Some(std::sync::Arc::new(super::carry_history::History::block(
                 x0, y0, x1, y1, top_z, cell,
             ))),
@@ -229,7 +230,7 @@ impl Dexel {
             None => self.cut_cone(m.from, m.to, r, cot),
             // XZ / YZ arcs (M11.2 A): their own 3-D chords.
             Some(arc) if !arc.plane.is_xy() => {
-                for (a, b) in m.segments3(chord_tol) {
+                for (a, b) in super::arc_true::arc_chords3(m, chord_tol) {
                     self.cut_cone(a, b, r, cot);
                 }
             }
@@ -255,7 +256,7 @@ impl Dexel {
             ),
             // XZ / YZ arcs (M11.2 A): their own 3-D chords, lifted.
             Some(arc) if !arc.plane.is_xy() => {
-                for (a, b) in m.segments3(chord_tol) {
+                for (a, b) in super::arc_true::arc_chords3(m, chord_tol) {
                     self.cut_ball(
                         Point3::new(a.x, a.y, a.z + r),
                         Point3::new(b.x, b.y, b.z + r),
@@ -283,7 +284,7 @@ impl Dexel {
             None => self.cut_chord(m.from, m.to, r),
             // XZ / YZ arcs (M11.2 A): their own 3-D chords.
             Some(arc) if !arc.plane.is_xy() => {
-                for (a, b) in m.segments3(chord_tol) {
+                for (a, b) in super::arc_true::arc_chords3(m, chord_tol) {
                     self.cut_chord(a, b, r);
                 }
             }

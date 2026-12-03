@@ -90,6 +90,23 @@ pub struct ThreadParams {
     pub hand: ThreadHand,
 }
 
+/// The refusal for a model whose thread is HELICAL (issue #3023), or
+/// `None`. The phase law reads a modelled thread as a revolved V
+/// section; a helical one has no such section (and a STEP helix may
+/// not even slice), so it is refused by name before the axis fit and
+/// the slice can refuse it for a reason that names something else.
+pub fn helical_refusal(facets: &[Triangle]) -> Option<GenError> {
+    let hx = crate::multiaxis::axis_helix::helix(facets)?;
+    let hand = if hx.pitch >= 0.0 { "right" } else { "left" };
+    Some(GenError::Invalid(format!(
+        "the model's thread is HELICAL (about a {:.2} pitch, {hand}-hand helix about the \
+         bar's axis) - Threading does not read a helical thread yet; it reads a \
+         modelled thread as a revolved V section. Model the thread as revolved V \
+         grooves at its pitch (no helix) for this operation",
+        hx.pitch.abs()
+    )))
+}
+
 /// Threading: ladder the V from a hair under the blank's crest
 /// down to the root, one helical pass per rung, each pass a full
 /// turn per pitch across the window's lattice of turns.
@@ -138,6 +155,9 @@ pub fn thread_planned_in(
     }
     if let Some(why) = plan.refusal(p.depth, p.infeed, p.form_angle) {
         return Err(GenError::Invalid(why));
+    }
+    if let Some(e) = helical_refusal(facets) {
+        return Err(e);
     }
     let (f, pts, sg, win, _dom, rho_clear) = blade::setup(
         facets,
@@ -238,10 +258,13 @@ pub fn thread_planned_in(
     };
     let c0 = (v_lo + v_hi) * 0.5;
     // The lattice whose footprints reach the window: every center
-    // whose band (center +- half) overlaps it. The valley itself is
-    // such a center, so the run never comes up empty.
+    // whose band (center +- half) overlaps it. When `top_z` extends
+    // past the bar's free end, the pass may start in free air in front
+    // of the end face (issue #2878). The valley itself is in the
+    // window, so the run never comes up empty.
+    let s_hi_pass = f.station_of(p.top_z).max(s_hi);
     let k_lo = ((s_lo - half - c0) / p.pitch).ceil();
-    let k_hi = ((s_hi + half - c0) / p.pitch).floor();
+    let k_hi = ((s_hi_pass + half - c0) / p.pitch).floor();
     if k_hi - k_lo > blade::MAX_RUNGS {
         return Err(GenError::Invalid(format!(
             "the thread would run more than {:.0} turns - the pitch is far too fine for \
@@ -249,55 +272,80 @@ pub fn thread_planned_in(
             blade::MAX_RUNGS
         )));
     }
-    let c_first = c0 + k_lo * p.pitch;
-    let c_last = c0 + k_hi * p.pitch;
-    let n = ((k_hi - k_lo) * 2.0) as usize;
+    // #4740: the lead is `starts x pitch`. Start `j` enters `j` pitches
+    // further along the axis and returns to its meridian once a lead, so
+    // the starts together visit every lattice centre once. Each start
+    // must have a full turn in the window.
+    let starts = f64::from(plan.starts.max(1));
+    let lead = p.pitch * starts;
+    let span = k_hi - k_lo;
+    if starts > 1.0 && span + 1.0 < 2.0 * starts {
+        return Err(GenError::Invalid(format!(
+            "{starts:.0} starts at a {lead:.3} lead need {:.0} grooves in the window - it holds {:.0}, \
+             so a start would have no full turn; lengthen the window or state fewer starts",
+            2.0 * starts,
+            span + 1.0
+        )));
+    }
+    let n = (span * 2.0) as usize;
     let passes = plan.passes(ref_top, root, p.infeed)?;
     // The radius at each half-turn end (issue #419): the tip, lifted
     // where a chip-break dip stands. Dips off - the tip, bit for bit.
     let radii = thread_dips::radii(&plan.dips, &passes, ref_top, root, p.pitch, n)?;
     let s_out = f.station_of(p.clearance_z);
-    let ax = f.axis_point(c_first);
+    let ax = f.axis_point(c0 + k_lo * p.pitch);
     let center = Point2::new(ax.x, ax.y);
     // Toward the chuck (#629): each pass enters at the top lattice
     // point and falls half a pitch per half-turn to the bottom one;
     // the hand alone picks the turn's sense.
     let ccw = p.hand.ccw_for(true);
     let mut b = PathBuilder::new(f.point(rho_clear, s_out));
-    let first = b.moves_len();
-    // A pass's `shift` runs along its travel (#416), and every pass
-    // travels -Z here (#629): a shift `behind` the pass stands toward
-    // the free end, so the station offset is its negation.
-    // A flank plan's cycle starts where a pass at the crest would: the
-    // station the flank line meets the crest on (issue #416/#417).
-    if plan.method == InfeedMethod::Flank {
-        let back = (ref_top - root) * plan.flank_angle.to_radians().tan();
-        b.push(MoveKind::Rapid, f.point(rho_clear, c_last + back), None);
-    }
-    for (k, pass) in passes.iter().enumerate() {
-        let (t, off) = (pass.tip, -pass.shift);
-        let s0 = c_last + off;
-        b.push(MoveKind::Rapid, f.point(rho_clear, s0), None);
-        b.push(MoveKind::Feed, f.point(t, s0), Some(p.plunge_feed));
-        let row = radii.get(k);
-        for i in 1..=n {
-            let s = s0 - (i as f64) * (p.pitch * 0.5);
-            // Half-turn `i` counts along the travel (-Z, #629), so a
-            // dip's place in the row is measured from the entry end.
-            let t = row.and_then(|r| r.get(i)).copied().unwrap_or(t);
-            let to = if i % 2 == 0 {
-                f.point(t, s)
-            } else {
-                f.antipode(t, s)
-            };
-            b.push_arc(MoveKind::Feed, to, Some(p.feed), center, ccw);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for j in 0..plan.starts.max(1) {
+        let j = f64::from(j);
+        // Whole turns of this start, and the lattice centres it enters
+        // and leaves on. One start: the top and bottom centres exactly.
+        let turns = ((span - j) / starts).floor();
+        let c_last = c0 + (k_hi - j) * p.pitch;
+        let c_first = c0 + (k_hi - j - turns * starts) * p.pitch;
+        let halves = (turns * 2.0) as usize;
+        let first = b.moves_len();
+        // A pass's `shift` runs along its travel (#416), and every pass
+        // travels -Z here (#629): a shift `behind` the pass stands toward
+        // the free end, so the station offset is its negation.
+        // A flank plan's cycle starts where a pass at the crest would: the
+        // station the flank line meets the crest on (issue #416/#417).
+        if plan.method == InfeedMethod::Flank {
+            let back = (ref_top - root) * plan.flank_angle.to_radians().tan();
+            b.push(MoveKind::Rapid, f.point(rho_clear, c_last + back), None);
         }
-        b.push(MoveKind::Rapid, f.point(rho_clear, c_first + off), None);
+        for (k, pass) in passes.iter().enumerate() {
+            let (t, off) = (pass.tip, -pass.shift);
+            let s0 = c_last + off;
+            b.push(MoveKind::Rapid, f.point(rho_clear, s0), None);
+            b.push(MoveKind::Feed, f.point(t, s0), Some(p.plunge_feed));
+            let row = radii.get(k);
+            for i in 1..=halves {
+                let s = s0 - (i as f64) * (lead * 0.5);
+                // Half-turn `i` counts along the travel (-Z, #629), so a
+                // dip's place in the row is measured from the entry end.
+                let t = row.and_then(|r| r.get(i)).copied().unwrap_or(t);
+                let to = if i % 2 == 0 {
+                    f.point(t, s)
+                } else {
+                    f.antipode(t, s)
+                };
+                b.push_arc(MoveKind::Feed, to, Some(p.feed), center, ccw);
+            }
+            b.push(MoveKind::Rapid, f.point(rho_clear, c_first + off), None);
+        }
+        spans.push((first, b.moves_len().saturating_sub(1)));
     }
-    let last = b.moves_len().saturating_sub(1);
     b.push(MoveKind::Rapid, f.point(rho_clear, s_out), None);
     let mut path = b.finish();
-    thread_cycle::attach_cycle(&mut path, first, last, ref_top, root, p, plan, &passes);
+    for (first, last) in spans {
+        thread_cycle::attach_cycle(&mut path, first, last, ref_top, root, p, plan, &passes, &f, &sg, stock);
+    }
     thread_dips::require_record(&plan.dips, &path)?;
     Ok(path)
 }

@@ -9,7 +9,25 @@ use crate::commands::CommandError;
 use crate::model;
 use crate::operation::{self, OpParams, SrcRef};
 
-pub(super) fn valid_src(world: &World, setup: Option<&str>, src: &SrcRef) -> Result<(), CommandError> {
+/// The source door: the source names something an operation can stand
+/// on, and (#1862) the profile law has nothing against this kind on it.
+pub(super) fn valid_src(world: &World, setup: Option<&str>, src: &SrcRef, params: &OpParams) -> Result<(), CommandError> {
+    src_exists(world, setup, src)?;
+    sketch_gate(world, setup, src, params)
+}
+
+/// The profile law (#1862, `crate::sketch_model`): a DXF profile is a
+/// source for the 2D cut kinds of its own setup only, and a 3D kind
+/// refuses a setup whose model is virtual. For the doors that change the
+/// kind or the setup without a new source.
+pub(in crate::commands) fn sketch_gate(world: &World, setup: Option<&str>, src: &SrcRef, params: &OpParams) -> Result<(), CommandError> {
+    match crate::sketch_model::source_problem(world, setup, src, params) {
+        Some(why) => Err(CommandError::Invalid(why)),
+        None => Ok(()),
+    }
+}
+
+fn src_exists(world: &World, setup: Option<&str>, src: &SrcRef) -> Result<(), CommandError> {
     match src {
         SrcRef::Stock => {
             let name = crate::setup::stock_entity_name(world, setup);
@@ -36,6 +54,9 @@ pub(super) fn valid_src(world: &World, setup: Option<&str>, src: &SrcRef) -> Res
                 Some(e) if model::is_fixture(world, &e) => Err(CommandError::Invalid(format!(
                     "'{name}' is a fixture - workholding is checked for collisions, not machined"
                 ))),
+                // #1862: a DXF profile is a source by the profile law
+                // (`sketch_gate`), not a model.
+                Some(e) if crate::sketch::is_sketch(world, &e) => Ok(()),
                 Some(e) if !model::is_model(world, &e) => Err(CommandError::Invalid(format!(
                     "'{name}' is not a model - an operation's source is the stock or a part"
                 ))),
@@ -88,7 +109,18 @@ pub(super) fn wire_gate(world: &World, setup: Option<&str>, tool: &str, params: 
             if let Some(why) = operation::wire_op::tabs_taper_refusal(w) {
                 return Err(CommandError::Invalid(why));
             }
-            operation::wire_op::condition_of(world, setup, tool, w).map_err(CommandError::Invalid)?;
+            if let Some(why) = operation::wire_sketch_arcs::lead_arc_refusal(w) {
+                return Err(CommandError::Invalid(why));
+            }
+            // #4134: what the control's wire offset cannot engage on.
+            if let Some(why) = operation::wire_comp::refusal(w) {
+                return Err(CommandError::Invalid(why));
+            }
+            let cond = operation::wire_op::condition_of(world, setup, tool, w).map_err(CommandError::Invalid)?;
+            // #3991: the arc lead radius against the resolved kerf offset.
+            if let Some(why) = operation::wire_sketch_arcs::lead_arc_radius_refusal(w, &cond) {
+                return Err(CommandError::Invalid(why));
+            }
             // #1800: a taper the mounted machine cannot post is refused
             // here, by the machine check's own words, not first at the post.
             if let Some(m) = crate::machine::of_setup(world, setup).1 {
@@ -119,6 +151,10 @@ pub(super) fn check_tool(world: &World, tool: &str) -> Result<(), CommandError> 
 /// and the refusal names both sides by name.
 pub(super) fn family_gate(world: &World, context: Option<&str>, params: &OpParams) -> Result<(), CommandError> {
     use crate::operation::Family;
+    // #3406: a part-in-spindle setup on a mill has its own door.
+    if let Some(verdict) = crate::part_in_spindle::door(world, context, params) {
+        return verdict.map_err(CommandError::Invalid);
+    }
     let info = params.kind().info();
     let family = info.family();
     // #388: the machine of the setup the op lives in - the active one
@@ -134,6 +170,14 @@ pub(super) fn family_gate(world: &World, context: Option<&str>, params: &OpParam
     if machine == crate::machine::Kind::Plasma {
         return Err(CommandError::Invalid(format!(
             "a {} operation is {} work; the setup's machine is a plasma table, which cuts only plasma operations (a Plasma Profile)",
+            params.kind(),
+            family.work(),
+        )));
+    }
+    // #4081: a laser cutter cuts only laser work (a Laser Profile).
+    if machine == crate::machine::Kind::Laser {
+        return Err(CommandError::Invalid(format!(
+            "a {} operation is {} work; the setup's machine is a laser cutter, which cuts only laser operations (a Laser Profile)",
             params.kind(),
             family.work(),
         )));
@@ -161,6 +205,21 @@ pub(super) fn family_gate(world: &World, context: Option<&str>, params: &OpParam
     if family == Family::Plasma {
         return Err(CommandError::Invalid(format!(
             "a {} operation is plasma cutting work; {clause} - mount a plasma table first",
+            params.kind(),
+        )));
+    }
+    // #1883: waterjet work needs a waterjet - no mill-turn carries a jet.
+    if family == Family::Waterjet {
+        return Err(CommandError::Invalid(format!(
+            "a {} operation is waterjet work; {clause} - mount a waterjet first",
+            params.kind(),
+        )));
+    }
+    // #4081: laser work needs a laser cutter - no mill-turn carries a
+    // beam.
+    if family == Family::Laser {
+        return Err(CommandError::Invalid(format!(
+            "a {} operation is laser cutting work; {clause} - mount a laser cutter first",
             params.kind(),
         )));
     }
@@ -204,11 +263,37 @@ pub(super) fn sinker_gate(world: &World, context: Option<&str>, params: &OpParam
 /// and setup name. Runs at construction, before any entity exists, so
 /// every surface (UI, CLI, scripts, undo replay) meets the same wall.
 pub(super) fn tool_gate(world: &World, params: &OpParams, tool: &str) -> Result<(), CommandError> {
-    if let Some(msg) = operation::tool_gate::tool_refusal(world, params.kind().info(), tool) {
+    if let Some(msg) = operation::tool_gate::tool_refusal(world, params.kind().info(), tool, operation::tool_gate::requests_reverse(params)) {
         return Err(CommandError::Invalid(msg));
     }
     thread_gate(world, params, tool)?;
+    operation::plasma_op::torch_gate(world, params, tool).map_err(CommandError::Invalid)?;
     rest_gate(world, params, tool)
+}
+
+/// The slot door (#3475): a plain Slot's tool must fit its width, by the
+/// slot generator's own rule (`machining2d::slot_centre_band`), refused
+/// when the operation is made, re-tooled or retyped. Open for every other
+/// kind, for a width that only falls back from picks that seed no slot
+/// (generation names those picks), and for a tool name that does not
+/// resolve (the tool door names that one).
+pub(super) fn slot_gate(world: &World, setup: Option<&str>, src: &SrcRef, params: &OpParams, tool: &str) -> Result<(), CommandError> {
+    let OpParams::Slot { width, stock_to_leave, .. } = params else {
+        return Ok(());
+    };
+    if !operation::slot_width_is_stated(world, setup, src, params) {
+        return Ok(());
+    }
+    match model::find_by_name(world, tool).and_then(|e| model::tool_of(world, &e)) {
+        Some(def) => {
+            let unit = crate::units::of(world);
+            match operation::tool_gate::slot_fit_refusal(tool, def.diameter, *width, *stock_to_leave, unit) {
+                Some(msg) => Err(CommandError::Invalid(msg)),
+                None => Ok(()),
+            }
+        }
+        None => Ok(()),
+    }
 }
 
 /// The rest machining door (#1489): a 2D Pocket's previous tool must be
@@ -270,6 +355,23 @@ pub(super) fn heights_gate(
         return Err(CommandError::Invalid(why));
     }
     Ok(())
+}
+
+/// The rotary radial door (#2774): a clearance or retract radius that stands
+/// inside the stock's or the part's own radius about the fitted axis is
+/// refused when the parameters are made or edited, in the generator's own
+/// words. Open for every other kind and for a rotary op that still uses the
+/// Z planes; the generator's own law stays the backstop.
+pub(super) fn rotary_radial_gate(
+    world: &World,
+    setup: Option<&str>,
+    src: &SrcRef,
+    params: &OpParams,
+) -> Result<(), CommandError> {
+    match operation::radial_gate(world, setup, src, params) {
+        Some(why) => Err(CommandError::Invalid(why)),
+        None => Ok(()),
+    }
 }
 
 /// The flat-area door: a pocket-family selection that collapses to a

@@ -61,24 +61,8 @@ use super::{theme, world};
 
 
 
-#[test]
-fn empty_egui_meshes_are_filtered_before_gpu_submission() {
-    let empty = egui::ClippedPrimitive {
-        clip_rect: egui::Rect::EVERYTHING,
-        primitive: egui::epaint::Primitive::Mesh(egui::Mesh::default()),
-    };
-    assert!(!super::shell::renderable_paint_job(&empty));
-    let mut mesh = egui::Mesh::default();
-    mesh.add_colored_rect(
-        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(10.0, 10.0)),
-        egui::Color32::WHITE,
-    );
-    let nonempty = egui::ClippedPrimitive {
-        clip_rect: egui::Rect::EVERYTHING,
-        primitive: egui::epaint::Primitive::Mesh(mesh),
-    };
-    assert!(super::shell::renderable_paint_job(&nonempty));
-}
+mod gpu_meshes;
+mod source_size;
 
 mod face_origin;
 mod geo_row_hover;
@@ -89,23 +73,36 @@ mod frame_cost_probe;
 mod pick_mode;
 mod spindle_row;
 mod stock_size;
+mod dxf_profile;
+mod stock_quick_op;
+mod stock_axis;
 mod stock_material;
+mod stock_face_to_size;
 mod setup_settings_page;
 mod machine_page;
 mod setup_user_machines;
 mod tool_list_page;
+mod op_page_names;
 mod stock_fit_sides;
 mod raw_stock_row;
 mod layout;
+mod pane_fold;
+mod panel_setups;
 mod machines_pane;
 mod machines_edit;
+mod machines_axis_chain;
 mod machine_wire_edm;
 mod unsaved;
 mod post_refusal;
+#[cfg(not(target_arch = "wasm32"))]
+mod agie_post;
 mod program_units;
 mod gcode_viewer;
 mod first_setup;
+mod guided_setup;
 mod work_envelope;
+// #2632: the operator-side arrow and text of the work envelope.
+mod operator_side;
 mod lathe_gizmo;
 // #2172: the bodies stand on the floor of the work envelope.
 mod floor;
@@ -113,34 +110,104 @@ mod lathe_view;
 // #1997: the orbit pivot ignores the work envelope; open frames the part.
 mod camera_target;
 mod structural;
+// #2772 parts 1-2 (PR #3674 item 5): the stated rotation axis group.
+mod rotary_stated_axis;
+// #2827: the Rotary Flow band's Passes tab - axis group, band rows, guide hint.
+mod rotary_flow_page;
 // #2181: the transport row of the calculation before playback.
 mod transport_precalc;
+// #4266: the sim playback's work turn as the scene draws it.
+mod sim_work_turn;
+mod sim_op_steps;
 mod page_layout;
 mod page_layout_windows;
+// #1119: the census of unnamed widgets, run from the layout tests.
+mod name_census;
+// #1119 slice 6: the setup rows with their own label name each control.
+mod setup_row_names;
+// #3892: the tool library window (page_layout.rs is full).
+mod page_layout_tool_library;
+// #3893: the tool editor in the tool library window.
+mod tool_library_editor;
+// #4334: the frame (header and footer) of the tool library window.
+mod tool_library_frame;
+// #4370: the tool editor's Name field and RenameTool.
+mod tool_library_rename;
+// #3894: the 3D and side preview of the tool library window's editor.
+mod tool_library_preview;
+// #3895: the holder, gauge length and stick-out in the tool library window.
+mod tool_library_assembly;
+// #3896: the Recipes tab of the tool library window's editor.
+mod tool_library_recipes;
+// #4453: the Recipes tab's surface speed and chip load inputs.
+mod tool_library_recipe_speeds;
+// #3898: the copies, the add's undo step and the caches (review of #4271).
+mod tool_library_component_copies;
+// #3897 (U6 of #3663): the Holders page and the mock-up gaps.
+mod tool_library_holders_ui;
+// #4338 (U12 of #3663): the holder search and the holder form.
+mod tool_library_holder_form;
+mod tool_library_holder_rail;
+// #4455: the holder form's largest diameter and an Apply with no edit.
+mod tool_library_holder_largest;
+// #4389: the Holders page's holder files.
+mod tool_library_holder_files;
+// #4496: a gauge length edit in the generic component editor.
+mod tool_library_generic_gauge;
+// #3898 (U7 of #3663): My library, the component editor and the stack.
+mod tool_library_components;
+// #4339: the "Convert to components" preview.
+mod tool_library_convert;
+mod tool_library_stack;
+mod tool_library_turning_stack;
+mod tool_library_mockup;
+mod tool_library_search;
+// #4336 (U10 of #3663): the Tool tab, the assembly check and the side drawing.
+mod tool_library_tool_tab;
 mod anchors;
 mod stock_fit;
+mod stock_source_default;
 mod ribbon_rows;
+mod ribbon_cell_fill;
 mod theme_op_tabs_tree;
+mod theme_strong_ink;
 mod theme_tree_hits;
 mod waterjet_recipe;
+// #4081: the Laser Profile on the ribbon and its page.
+mod laser_ribbon;
 mod catalog_filters;
 mod cycle_combo;
 mod holes_break_through;
+mod holes_fine_bore;
+// #2830: the Bore strategy (rings or one helix per hole).
+mod bore_strategy;
+mod bore_entry_group;
+mod ma_deburr_page;
 mod radial_step_field;
 mod auto_input_manual;
+mod numeric_commit;
 // #1509: 2D Adaptive's Method choice on the Passes tab.
 mod adaptive_method;
+mod pass_start;
+mod adaptive3d_method;
 // #661: every operation kind wears its own SVG-mastered glyph.
 mod op_icon_table;
 mod tool_icon_wiring;
 // #330: a clicked tilted face is turned flat onto the plane.
 mod plane_face_lay;
+// #4565: the Model page aligns one picked face to the setup Z plane.
+mod model_align;
 // #554: the plane row's click takes the face, an axis row's the edge.
 mod plane_face_pick;
 // #692: one pick rule on the op page, the setup page and a smooth wall.
 mod one_pick_rule;
 // #692: the user-facing pick-through toggle (off by default) reaches the far side.
 mod pick_through;
+mod display_menu;
+// #2834 and #2958: the Display menu's quality, line width and
+// anti-aliasing entries.
+mod display_quality;
+mod see_through;
 // #1198 b: move handles drag a body - one undo step per drag.
 mod body_drag;
 // #2047: turn rings turn a body - one undo step per drag.
@@ -159,35 +226,64 @@ mod wcs_page_picks;
 // #343: the per-setup browser tree.
 mod setup_tree;
 mod mcp_live;
+// #3751: camcraft-cli --ui drives the window; Ctrl+Z undoes it.
+mod ui_link;
 // #389: per-setup post options and the tool-list export.
 mod setup_post_options;
+// #2374: the machine's own post offered on the Post page.
+mod machine_named_post;
 // #821: the raised-rotary rows of a setup's Machine page.
 mod setup_rotary;
 // #1494: the setup eye (display only).
 mod setup_eye;
 // #155: Pause / Home entries in the operation list.
 mod program_entry;
+// #2055: "Do not touch" protected faces/edges in Boundaries.
+mod do_not_touch;
+// #3349: Engrave takes "Do not touch" protected faces/edges.
+mod do_not_touch_engrave;
+// #3335: real viewport clicks into the "Do not touch" group.
+mod do_not_touch_click;
 // #371: the tool editor's Body section.
 mod tool_body;
 mod tool_body_assembly;
 mod tool_body_lathe;
+mod tool_one_preview;
 // #93: the tool editor's spun-profile (Profile) section.
 mod tool_profile;
 // #793: the tool editor's holder library picker.
 mod tool_holder;
+mod tool_holder_reference;
 // #889: the Tool library page's "Import tool holders" toggle.
 mod tool_library_import;
+mod tool_library_layout_4456;
 // #93 slice 2: the Profile tab's drawn cutter.
 mod tool_cutter;
 // #93 slice 3: the drawn cutter edited by its parameters.
 mod tool_cutter_params;
+// #1444: undercut tool editor seeding/angle/corner filter and Slot Undercut page.
+mod tool_undercut;
+// #2397: the new-tool flow in Properties and the shape window it opens.
+mod tool_shape_window;
+mod guided_tool;
 // #441: the Theme ribbon door; the Stock page shows stock only.
 mod theme_door;
 mod recent_door;
+// #2384: the Home button and the recent projects start page.
+mod home_page;
+// #2428: startup update check, Settings dropdown toggle, and title-bar notice.
+mod update_check;
+mod settings_window;
+// #4563: the UI scale setting and its Ctrl+Plus / Ctrl+Minus / Ctrl+0 keys.
+mod ui_scale;
+mod window_chrome;
 // #1431: the browser build's Save, Save As and Post as downloads; the rest refused by name.
 mod browser_files;
+mod browser_delete;
 // #1450: a model file dropped on the window.
 mod file_drop;
+// #2950: the browser loads .mch and .cps files from a pick, a folder or a drop.
+mod browser_setup_files;
 // #645: the browser's "Show origin names" switch and the per-user view file.
 mod view_names;
 mod prefs_door;
@@ -198,6 +294,8 @@ mod fixtures_page;
 mod model_fidelity;
 // #1610 review: incomplete model advice and import status are visible.
 mod model_incomplete;
+// #1339: the model page's vouch row for a mesh of unknown fidelity.
+mod model_vouch;
 // #1054: the STEP facet budget on the model page.
 mod step_budget;
 // #1573 review: what a STEP import changed is said on the status line.
@@ -221,12 +319,18 @@ mod setup_post_options_bleed;
 mod import_outward;
 // #1988: painted ribbon cells, tabs, and dropdown rows expose AccessKit nodes.
 mod ribbon_accesskit;
+// #4484: the one command table, the menu bar and its layout test.
+mod command_table;
 // #1946: native AI chat dock panel, worker, Inbox::channel MCP dispatch, and offline UI tests.
 mod ai_chat;
 // #2011: EDM tool visibility matches selectable machine kinds.
 mod edm_tool_visibility;
+// #2201: edge/face selection highlight draw & rebuild count per frame.
+mod highlight_perf;
 // #1517: 2D Pocket drops Adaptive; migrated un-carriable params carry needs_review.
 mod pocket_no_adaptive;
+// #1864: 2D Contour on DXF sketches layer picker & per-chain overrides UI test.
+mod contour_dxf_sketch;
 
 /// What the per-frame state of `Shell` is, minus the GPU half: the fields
 /// `shell_layout` touches, so the harness exercises the window's real body.
@@ -479,10 +583,12 @@ fn click_toggles_view_state() {
     harness.get_by_label("Show all toolpaths").click();
     harness.run();
     assert!(harness.state().state.show_all_paths);
-    // The display mode follows the same law through the same door: a real
-    // pointer event, view state (never a command, never the undo stack).
+    // The display mode follows the same law through its own door since
+    // #2818, the viewport's Display menu: a real pointer event, view state
+    // (never a command, never the undo stack).
     assert_eq!(harness.state().state.display, crate::state::DisplayMode::ShadedEdges);
-    open_view_menu(&mut harness);
+    let p = hud(harness.state()).nav_rect(viewcube::Nav::Display).center();
+    click_viewport(&mut harness, p);
     harness.get_by_label("Wireframe").click();
     harness.run();
     assert_eq!(harness.state().state.display, crate::state::DisplayMode::Wireframe);
@@ -717,7 +823,7 @@ fn post_cell_queues_and_the_file_arm_runs_the_gate() {
     let text = std::fs::read_to_string(&path).expect("a posted program");
     assert!(
         text.starts_with('%')
-            && text.contains("G90 G54")
+            && text.contains("G94 G54")
             && text.contains("T01 M6")
             && text.trim_end().ends_with('%'),
         "one wrapped Fanuc program for the skim: {text}"
@@ -943,7 +1049,7 @@ fn drag_and_type_edit_the_same_staged_number() {
 
     // The typed entry: click focuses (the DragValue re-renders itself as
     // a TextEdit with select-all), typing replaces, and
-    // update_while_editing commits the parse live. The click pins the row
+    // Enter commits the parse to the draft. The click pins the row
     // by rect; while editing the widget may widen, so the row's top edge
     // is the stable locator for the keystroke's node (the text event goes
     // to the focused widget - any node on that row carries it).
@@ -960,6 +1066,8 @@ fn drag_and_type_edit_the_same_staged_number() {
         .unwrap()
         .type_text("25");
     harness.run();
+    harness.key_press(Key::Enter);
+    harness.run_steps(2);
     assert!(
         (leave(&harness) - 25.0).abs() < 1e-9,
         "typed path: 25 did not commit (got {})",
@@ -1009,7 +1117,7 @@ fn every_field_lives_on_exactly_one_section() {
             vec![
                 ("Geometry", vec!["Click selects:"]),
                 ("Heights", vec!["Clearance Z", "Cut Z", "Levels"]),
-                ("Passes", vec!["Stepover (Y spacing)"]),
+                ("Passes", vec!["Stepover (Y spacing)", "Pass starts at"]),
                 ("Feeds", vec!["Feed", "Plunge feed", "Climb milling"]),
             ],
         ),
@@ -1037,7 +1145,7 @@ fn every_field_lives_on_exactly_one_section() {
             vec![
                 ("Geometry", vec!["Click selects:"]),
                 ("Heights", vec!["Clearance Z", "Levels", "Top Z", "Bottom Z", "Stepdown"]),
-                ("Passes", vec!["Stepover", "Stock to leave", "Strategy", "Rest machining"]),
+                ("Passes", vec!["Stepover", "Stock to leave", "Strategy", "Pass starts at", "Rest machining"]),
                 ("Lead in / Lead out", vec!["Entry", "Level to level", "Between levels", "Between passes", "Plunge", "Ramp / helix / arc feed", "Entry plunge feed", "Lead-in feed", "Engagement", "Minimum radius", "Helix pitch"]),
                 ("Feeds", vec!["Feed", "Plunge feed", "Climb milling"]),
             ],
@@ -1092,7 +1200,7 @@ fn every_field_lives_on_exactly_one_section() {
                     "Heights",
                     vec!["Clearance Z", "Levels", "Top Z", "Bottom Z", "Stepdown"],
                 ),
-                ("Passes", vec!["Stepover", "Stock to leave"]),
+                ("Passes", vec!["Stepover", "Pass starts at", "Stock to leave"]),
                 ("Lead in / Lead out", vec!["Entry", "Level to level", "Between levels", "Between passes"]),
                 ("Feeds", vec!["Feed", "Plunge feed", "Climb milling"]),
             ],
@@ -1213,7 +1321,7 @@ fn every_field_lives_on_exactly_one_section() {
                         "Stepdown",
                     ],
                 ),
-                ("Passes", vec!["Stock to leave", "Tolerance"]),
+                ("Passes", vec!["Pass starts at", "Stock to leave", "Tolerance"]),
                 ("Lead in / Lead out", vec!["Level to level", "Between levels", "Between passes"]),
                 ("Feeds", vec!["Feed", "Plunge feed", "Climb milling"]),
             ],
@@ -1244,6 +1352,7 @@ fn every_field_lives_on_exactly_one_section() {
                     "Stepover",
                     "Stock to leave",
                     "Strategy",
+                    "Pass starts at",
                     "Offset shells",
                     "Rest roughing",
                     "Feed optimization",
@@ -1254,7 +1363,7 @@ fn every_field_lives_on_exactly_one_section() {
         ),
         (
             // The finish picks no geometry (the whole model is its
-            // region) and has no stepdown: tolerance authors the level
+            // region) and has no stepdown: cusp height authors the level
             // spacing itself, and - under the raster patterns - the line
             // spacing too (the cos-law, M2.2b). The Stepover row renders
             // because retype's default pattern is Parallel; its override
@@ -1274,10 +1383,13 @@ fn every_field_lives_on_exactly_one_section() {
                 ),
                 ("Passes", vec![
                     "Pattern",
+                    "Pass starts at",
                     "Stepover",
                     "Minimum step",
                     "Ramp between lines",
-                    "Tolerance",
+                    "Steep flanks",
+                    "Cusp height",
+                    "Chord tolerance",
                 ]),
                 ("Feeds", vec!["Feed", "Plunge feed", "Climb milling"]),
             ],
@@ -1289,13 +1401,15 @@ fn every_field_lives_on_exactly_one_section() {
             // labels name the TIP's law, not a cut floor), and the
             // feeds are the ride's - no climb row, the cone follows
             // the edge wherever the weld puts it. There is NO Passes
-            // group: one edge, one pass - the loci are what the weld
-            // exposes, and a stepover could only disagree with the
-            // taxonomy (has_section's exclusion, Chamfer2D's answer
-            // once more).
+            // tab: the loci are what the weld exposes, and a stepover
+            // could only disagree with the taxonomy (has_section's
+            // exclusion, Chamfer2D's answer once more). The pass count
+            // of one break rides Geometry with its size (#1890).
             "Deburr",
             vec![
-                ("Geometry", vec!["Break width"]),
+                // #1888 and #1889: keep the edge filters and reach policy;
+                // #1890: the break mode, profile and passes ride Geometry.
+                ("Geometry", vec!["Break mode", "Break width", "Break profile", "Number of passes", "Minimum edge angle", "Skip round holes", "Exclude the picked edges", "Unreachable edges"]),
                 ("Heights", vec!["Clearance Z", "Window Top Z", "Window Bottom Z"]),
                 ("Feeds", vec!["Feed", "Plunge feed"]),
             ],
@@ -1933,7 +2047,8 @@ fn origin_page_shows_the_anchor_grid_and_arms_pick_mode() {
 /// including the View3D readback and the fallback-adapter law).
 #[test]
 fn headless_run_succeeds() {
-    headless::run().map_err(|err| panic!("egui headless run failed: {err}")).ok();
+    let _gpu = super::gpu_test_lock::gpu_guard(); // #3589
+    headless::run(None).map_err(|err| panic!("egui headless run failed: {err}")).ok();
 }
 
 /// The churn gate for the migration: one rendered frame of the whole shell,
@@ -1945,6 +2060,7 @@ fn headless_run_succeeds() {
 #[test]
 #[ignore = "release lane (#255): pixel snapshot golden, run and regenerated only at minor/major cuts (gate -Tier release); structural twin in tests/structural.rs"]
 fn egui_shell_snapshot() {
+    let _gpu = super::gpu_test_lock::gpu_guard(); // #3379
     let _g = snapshot_guard();
     let mut harness = shell_harness();
     harness.run_steps(3);
@@ -1975,6 +2091,7 @@ fn snapshot_guard() -> std::sync::MutexGuard<'static, ()> {
 #[test]
 #[ignore = "release lane (#255): pixel snapshot golden, run and regenerated only at minor/major cuts (gate -Tier release); structural twin in tests/structural.rs"]
 fn egui_shell_snapshot_light() {
+    let _gpu = super::gpu_test_lock::gpu_guard(); // #3379
     let _g = snapshot_guard();
     let mut harness = shell_harness();
     theme_set(&harness.state_mut().state.world, &ThemeRef::Named("light".to_owned()));
@@ -1996,16 +2113,31 @@ fn egui_shell_snapshot_light() {
     harness.run_steps(1); // leave LIVE dark for whatever frame follows.
 }
 
-/// M1.4: the graphical tool editor, end to end through the real drain. The
-/// selected tool starts in Properties; opening the explicit editor hides
-/// those fields so every label queried here resolves in one surface.
-/// A drag stages into `tool_ui` WITHOUT touching the world (the
-/// draft law); `Apply` lands it through `ChangeTool`; and the dock's
-/// `Delete` proves the ghost law - the named tool is gone, so the window
-/// is gone the next frame.
+/// #4336: the tool library window's Diameter field - the spin button on
+/// the row of the "Diameter" label.
+fn diameter_spin(win: &egui_kittest::Node<'_>) -> egui::Rect {
+    let row = win.query_all_by_label("Diameter").next().expect("the window has a Diameter row").rect();
+    win.query_all_by_role(egui::accesskit::Role::SpinButton)
+        .map(|n| n.rect())
+        .min_by(|a, b| (a.center().y - row.center().y).abs().total_cmp(&(b.center().y - row.center().y).abs()))
+        .expect("the window owns DragValues")
+}
+
+/// #2397: the settings are edited live through the real drain, and the
+/// tool shape editor is its own window. #3930: the edit is in the tool
+/// library window (Properties shows a summary). A drag stages into the
+/// window's draft WITHOUT touching the world (the draft law); `Apply` lands
+/// it through `ChangeTool`; and the dock's `Delete` proves the ghost law -
+/// the named tool is gone, so the shape window and the window's editor are
+/// gone the next frame.
 #[test]
-fn tool_editor_window_edits_live_and_stages_through_commands() {
-    let mut harness = shell_harness();
+fn tool_settings_edit_live_and_the_shape_editor_follows_its_tool() {
+    use tool_library_editor::{click_window_button, draft, library_window, open_in_window};
+    // A tall shell: the whole tool page, Delete included, is on screen
+    // without a scroll.
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(1280.0, 1400.0))
+        .build_ui_state(frame, ShellUi::seeded());
     // Browser rows are painted strips; retargeting is the established
     // navigation idiom (state_mut like the gesture tests).
     harness.state_mut().state.ui_target = UiTarget::Tool("EM-0600-4FL".to_owned());
@@ -2016,47 +2148,44 @@ fn tool_editor_window_edits_live_and_stages_through_commands() {
             .and_then(|e| model::tool_of(&h.state().state.world, &e))
             .map(|t| t.diameter)
     };
-    assert!(harness.query_by_label("Diameter").is_some(), "Properties owns the selected tool's settings");
-    crate::actions::open_tool_editor(&mut harness.state_mut().state, "EM-0600-4FL");
-    harness.run();
-    harness.run();
-    assert_eq!(harness.state().state.tool_editor.as_deref(), Some("EM-0600-4FL"));
-    assert!(harness.state().state.pending.is_empty(), "opening must queue nothing");
+    assert!(harness.query_by_label("Diameter").is_some(), "Properties states the selected tool's settings");
     let d0 = world_d(&harness).expect("the seed owns EM-0600-4FL");
-    assert!(
-        (harness.state().state.tool_ui.diameter - d0).abs() < 1e-12,
-        "the window must open on the world's diameter"
-    );
-    // The window's first SpinButton is Diameter (Properties hides its
-    // fields while the explicit editor is open): 30 px at speed 0.1.
-    let c = harness
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
-        .next()
-        .expect("the editor window owns DragValues")
-        .rect()
-        .center();
+    open_in_window(&mut harness, "EM-0600-4FL");
+    assert!((draft(&mut harness).diameter - d0).abs() < 1e-12, "the window must open on the world's diameter");
+    // The window owns the DragValues: 30 px at speed 0.1. #4336: the
+    // Diameter's field, on the row of its label (the tool number's field
+    // now stands above it).
+    let c = diameter_spin(&library_window(&harness)).center();
     harness.drag_at(c);
     harness.run();
     harness.hover_at(c + Vec2::new(30.0, 0.0));
     harness.run();
     harness.drop_at(c + Vec2::new(30.0, 0.0));
     harness.run();
-    assert!(
-        (harness.state().state.tool_ui.diameter - (d0 + 3.0)).abs() < 0.05,
-        "the drag must stage the draft"
-    );
+    assert!((draft(&mut harness).diameter - (d0 + 3.0)).abs() < 0.05, "the drag must stage the draft");
     assert!(
         (world_d(&harness).expect("still there") - d0).abs() < 1e-12,
         "a drag must not touch the world"
     );
-    harness.get_by_label("Apply").click();
-    harness.run();
+    click_window_button(&mut harness, "Apply");
     assert!(
         (world_d(&harness).expect("still there") - (d0 + 3.0)).abs() < 0.05,
         "Apply must land the staged number (status: {})",
         harness.state().state.status
     );
-    // Ghost law: deleting the tool from the library closes the window.
+    // #2397: the shape editor is its own window; #3930: without the
+    // holder library, which is the tool library window's.
+    crate::actions::open_tool_shape_editor(&mut harness.state_mut().state, "EM-0600-4FL");
+    harness.run();
+    harness.run();
+    assert_eq!(
+        harness.state().state.tool_shape_editor.as_deref(),
+        Some("EM-0600-4FL")
+    );
+    assert!(library_window(&harness).query_by_label("Apply holder").is_some(), "the tool library window holds the holder library");
+    assert!(harness.query_all_by_label("Apply holder").count() == 1, "the shape window has none");
+    assert!(harness.query_all_by_label("Diameter").next().is_some(), "the settings stay in view");
+    // Ghost law: deleting the tool from the library closes the shape window.
     let pane_top = harness
         .state()
         .dock
@@ -2070,29 +2199,32 @@ fn tool_editor_window_edits_live_and_stages_through_commands() {
         .expect("Tools page Delete button")
         .click();
     harness.run();
+    harness.run();
     assert!(
-        harness.state().state.tool_editor.is_none(),
+        harness.state().state.tool_shape_editor.is_none(),
         "the window must not outlive its tool"
     );
     assert!(
-        harness.query_by_label("Shank diameter").is_none(),
-        "the window's widgets must go with it"
+        harness.state().state.tool_library.as_ref().and_then(|v| v.open_tool()).is_none(),
+        "the tool library window's editor must not outlive its tool"
     );
     assert!(world_d(&harness).is_none(), "Delete must empty the library too");
 }
 
-/// The editor's pixels are their own churn gate, so the shell snapshot can
-/// keep its "window closed by default" law: fields left, banded to-scale
-/// profile right, floating over the dock. Regenerate with UPDATE_SNAPSHOTS=1.
+/// The shape editor's pixels are their own churn gate, so the shell snapshot
+/// can keep its "window closed by default" law: the holder library and the
+/// body or profile editor floating over the dock. Regenerate with
+/// UPDATE_SNAPSHOTS=1.
 #[test]
 #[ignore = "release lane (#255): pixel snapshot golden, run and regenerated only at minor/major cuts (gate -Tier release); structural twin in tests/structural.rs"]
 fn tool_editor_snapshot() {
+    let _gpu = super::gpu_test_lock::gpu_guard(); // #3379
     let _g = snapshot_guard();
     let mut harness = shell_harness();
     harness.state_mut().state.ui_target = UiTarget::Tool("EM-0600-4FL".to_owned());
     harness.run();
     harness.run();
-    crate::actions::open_tool_editor(&mut harness.state_mut().state, "EM-0600-4FL");
+    crate::actions::open_tool_shape_editor(&mut harness.state_mut().state, "EM-0600-4FL");
     harness.run_steps(3);
     harness.snapshot_options(
         "egui_tool_editor",
@@ -2837,6 +2969,10 @@ fn tips_match_the_imgui_table() {
             == camcraft_app::operation::Family::WireEdm;
         let is_sinker = camcraft_app::operation::KindInfo::ALL[i].family()
             == camcraft_app::operation::Family::Sinker;
+        let is_waterjet = camcraft_app::operation::KindInfo::ALL[i].family()
+            == camcraft_app::operation::Family::Waterjet;
+        let is_laser = camcraft_app::operation::KindInfo::ALL[i].family()
+            == camcraft_app::operation::Family::Laser;
         let want = if is_turn {
             "The document's machine is a mill - turning operations do not drive it; mount a lathe or a mill-turn (Setup > Machine)".to_owned()
         } else if is_wire {
@@ -2848,6 +2984,12 @@ fn tips_match_the_imgui_table() {
         } else if is_sinker {
             // #541: nor the electrode's.
             "The document's machine is a mill - sinker EDM operations do not drive it; mount a sinker EDM (Setup > Machine)".to_owned()
+        } else if is_waterjet {
+            // #1883: nor the jet's.
+            "The document's machine is a mill - waterjet operations do not drive it; mount a waterjet (Setup > Machine)".to_owned()
+        } else if is_laser {
+            // #4081: nor the beam's.
+            "The document's machine is a mill - laser cutting operations do not drive it; mount a laser cutter (Setup > Machine)".to_owned()
         } else if let Some(reason) = tool_law {
             // M10.1 B: the demo's one flat end mill cannot cut every
             // mill kind - those cells say which tool kind is missing.
@@ -2943,24 +3085,16 @@ fn inch_mode_drag_keeps_px_parity_and_types_onto_the_lattice() {
     harness.run();
     assert_eq!(harness.state().state.units(), Unit::Inches);
 
-    harness.state_mut().state.ui_target = UiTarget::Tool("EM-0600-4FL".to_owned());
-    harness.run();
-    crate::actions::open_tool_editor(&mut harness.state_mut().state, "EM-0600-4FL");
-    harness.run();
-    harness.run();
+    // #3930: the tool's numbers are edited in the tool library window.
+    tool_library_editor::open_in_window(&mut harness, "EM-0600-4FL");
     let world_d = |h: &Harness<'static, ShellUi>| {
         model::find_by_name(&h.state().state.world, "EM-0600-4FL")
             .and_then(|e| model::tool_of(&h.state().state.world, &e))
             .map(|t| t.diameter)
     };
     let d0 = world_d(&harness).expect("the seed owns EM-0600-4FL");
-
-    let c = harness
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
-        .next()
-        .expect("the editor window owns DragValues")
-        .rect()
-        .center();
+    let spin = |h: &Harness<'static, ShellUi>| diameter_spin(&tool_library_editor::library_window(h));
+    let c = spin(&harness).center();
     harness.drag_at(c);
     harness.run();
     harness.hover_at(c + Vec2::new(30.0, 0.0));
@@ -2972,35 +3106,37 @@ fn inch_mode_drag_keeps_px_parity_and_types_onto_the_lattice() {
     // the SHOWN unit inside a one-physical-pixel radius, which by the
     // speed-÷25.4 law is the identical ±0.1 mm in both modes (here it
     // pulled 9.000 to 0.355 in = 9.017 mm, 0.017 off).
+    let staged = tool_library_editor::draft(&mut harness).diameter;
     assert!(
-        (harness.state().state.tool_ui.diameter - (d0 + 3.0)).abs() < 0.05,
-        "inch px-parity: 30 px must move 3.0 mm from {d0}, got {}",
-        harness.state().state.tool_ui.diameter
+        (staged - (d0 + 3.0)).abs() < 0.05,
+        "inch px-parity: 30 px must move 3.0 mm from {d0}, got {staged}"
     );
     assert!(
         (world_d(&harness).expect("still there") - d0).abs() < 1e-12,
         "a drag must not touch the world"
     );
 
-    harness
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
-        .next()
-        .unwrap()
-        .click();
+    // #4336: the Diameter's field (the tool number's stands above it).
+    {
+        let win = tool_library_editor::library_window(&harness);
+        let r = diameter_spin(&win);
+        win.query_all_by_role(egui::accesskit::Role::SpinButton).find(|n| n.rect() == r).expect("the Diameter field").click();
+    }
     harness.run();
-    harness
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
-        .next()
-        .unwrap()
-        .type_text("0.5");
+    {
+        let win = tool_library_editor::library_window(&harness);
+        let r = diameter_spin(&win);
+        win.query_all_by_role(egui::accesskit::Role::SpinButton).find(|n| n.rect() == r).expect("the Diameter field").type_text("0.5");
+    }
     harness.run();
+    harness.key_press(Key::Enter);
+    harness.run_steps(2);
     assert_eq!(
-        harness.state().state.tool_ui.diameter,
+        tool_library_editor::draft(&mut harness).diameter,
         12.7,
         "a typed half inch must store exactly 12.7 mm"
     );
-    harness.get_by_label("Apply").click();
-    harness.run();
+    tool_library_editor::click_window_button(&mut harness, "Apply");
     assert_eq!(
         world_d(&harness).expect("still there"),
         12.7,
@@ -3282,7 +3418,7 @@ fn a_create_cell_darkens_with_the_tool_laws_reason() {
     harness.run();
     let label = camcraft_app::operation::KindInfo::ALL[kind].label;
     let reason = format!(
-        "No drill, tap or boring bar in the setup's tools - a {label} operation cuts with one; add it to the tool library - add 'DR-0600' (6 mm drill) from the catalog?"
+        "No drill, tap, boring bar, reamer or counterbore in the setup's tools - a {label} operation cuts with one; add it to the tool library - add 'DR-0600' (6 mm drill) from the catalog?"
     );
     {
         let st = &harness.state().state;
@@ -3303,7 +3439,8 @@ fn a_create_cell_darkens_with_the_tool_laws_reason() {
         assert!(model::find_by_name(&st.world, "Drill1").is_none(), "a dark cell creates nothing");
         assert!(st.status.contains(&reason), "the click answers with the reason: {}", st.status);
         // #191: and takes the user to the fix - the tool library.
-        assert!(super::layout::is_open(&harness.state().dock, &Tab::Tools), "the click opens the tool library dock");
+        // #3892: the tool library is its own window.
+        assert!(st.tool_library.is_some(), "the click opens the tool library window");
         assert!(st.status.ends_with("opened the tool library"), "{}", st.status);
     }
     rack(&mut harness.state_mut().state, &["DR-0400"]);
@@ -3845,6 +3982,195 @@ fn finish3d_pattern_and_stepover_apply_through_commands() {
 }
 
 #[test]
+fn finish3d_waterlines_radio_consequence_apply_undo_and_status_note() {
+    use camcraft_app::commands::{GenerateOperation, ImportModel, SetStock};
+    use camcraft_app::geometry::{Point3, cube};
+    use camcraft_app::stock::StockShape;
+    use camcraft_app::schema::Location;
+
+    let mut harness = shell_harness();
+    {
+        let st = &mut harness.state_mut().state;
+        rack(st, &["BN-0600"]);
+        let prism = cube(Point3::new(-10.0, -10.0, 0.0), Point3::new(10.0, 10.0, 10.0));
+        st.history.execute(&st.world, ImportModel::from_mesh("Prism", prism));
+        st.history.execute(
+            &st.world,
+            SetStock::new(&st.world, StockShape::Box { dx: 40.0, dy: 40.0, dz: 12.0 }, Location::default())
+                .expect("stock"),
+        );
+        crate::actions::add_operation(st, camcraft_app::operation::OpType::Finish3D as usize);
+        if let OpParams::Finish3D { top_z, bottom_z, tolerance, .. } = &mut st.op_ui.params {
+            *top_z = Height::fixed(10.0);
+            *bottom_z = Height::fixed(0.0);
+            *tolerance = 0.1;
+        }
+        st.op_tab = 2; // Passes
+    }
+    harness.run_steps(2);
+    harness.get_by_label("Apply").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Apply").click();
+    harness.run();
+
+    harness.get_by_label("Steep flanks").scroll_to_me();
+    harness.run();
+    assert!(harness.query_by_label("Waterlines").is_some());
+    assert!(harness.query_by_label("Leave uncut").is_some());
+    assert!(harness.query_by_label_contains("Steep flanks (>45 deg) stay uncut").is_none());
+
+    harness.get_by_label("Leave uncut").click();
+    harness.run();
+    assert!(
+        harness.query_by_label_contains("Steep flanks (>45 deg) stay uncut").is_some(),
+        "consequence caption must appear when Leave uncut is chosen"
+    );
+    assert!(
+        !harness.state().state.pending.iter().any(|c| matches!(c, CommandKind::EditOperationParams { .. })),
+        "radio click stages draft only; Apply commits"
+    );
+
+    harness.get_by_label("Apply").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Apply").click();
+    harness.run();
+
+    let live_wl = model::find_by_name(&harness.state().state.world, "3D Finish1")
+        .and_then(|e| model::operation_of(&harness.state().state.world, &e))
+        .map(|o| matches!(o.params, OpParams::Finish3D { waterlines: false, .. }));
+    assert_eq!(live_wl, Some(true), "Apply commits waterlines: false");
+
+    // Generate and check the UI status banner surfaces the steep-flank warning.
+    {
+        let st = &mut harness.state_mut().state;
+        let cmd = GenerateOperation::new(&st.world, "3D Finish1").expect("generate");
+        st.history.execute(&st.world, cmd);
+        st.doc_version += 1;
+    }
+    harness.run();
+    let (line, tone, details) = super::op_page::status_text(&harness.state().state, "3D Finish1");
+    assert_eq!(tone, super::layout::Tone::Warn, "status banner tone: {line}");
+    assert!(line.contains("warning"), "status banner line: {line}");
+    assert!(
+        details.iter().any(|d| d.starts_with("warning: ") && d.contains(camcraft_app::finishing3d::WATERLINES_OFF_NOTE)),
+        "status details must expose uncut steep flanks: {details:?}"
+    );
+    harness.get_by_label_contains("OK ·").scroll_to_me();
+    harness.run();
+    harness.get_by_label_contains("OK ·").click();
+    harness.run();
+    assert!(
+        harness.query_by_label_contains(camcraft_app::finishing3d::WATERLINES_OFF_NOTE).is_some(),
+        "expanded status banner must render the steep-flank warning"
+    );
+
+    // Undo GenerateOperation, then undo EditOperationParams -> waterlines returns to true.
+    for _ in 0..2 {
+        harness.input_mut().events.push(Event::ModifiersChanged(Modifiers::COMMAND));
+        harness.input_mut().events.push(Event::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        });
+        harness.run_steps(2);
+    }
+    let back_wl = model::find_by_name(&harness.state().state.world, "3D Finish1")
+        .and_then(|e| model::operation_of(&harness.state().state.world, &e))
+        .map(|o| matches!(o.params, OpParams::Finish3D { waterlines: true, .. }));
+    assert_eq!(back_wl, Some(true), "Ctrl+Z undo restores waterlines: true");
+}
+
+#[test]
+fn finish3d_waterlines_pattern_switch_resets_and_stays_visible_when_off() {
+    use camcraft_app::commands::{GenerateOperation, ImportModel, SetStock};
+    use camcraft_app::finishing3d::FinishPattern;
+    use camcraft_app::geometry::{Point3, cube};
+    use camcraft_app::schema::Location;
+    use camcraft_app::stock::StockShape;
+
+    let mut harness = shell_harness();
+    {
+        let st = &mut harness.state_mut().state;
+        rack(st, &["BN-0600"]);
+        let prism = cube(Point3::new(-10.0, -10.0, 0.0), Point3::new(10.0, 10.0, 10.0));
+        st.history.execute(&st.world, ImportModel::from_mesh("Prism", prism));
+        st.history.execute(
+            &st.world,
+            SetStock::new(&st.world, StockShape::Box { dx: 40.0, dy: 40.0, dz: 12.0 }, Location::default())
+                .expect("stock"),
+        );
+        crate::actions::add_operation(st, camcraft_app::operation::OpType::Finish3D as usize);
+        if let OpParams::Finish3D { top_z, bottom_z, tolerance, .. } = &mut st.op_ui.params {
+            *top_z = Height::fixed(10.0);
+            *bottom_z = Height::fixed(0.0);
+            *tolerance = 0.1;
+        }
+        st.op_tab = 2; // Passes
+    }
+    harness.run_steps(2);
+
+    for (target_pat, pat_label) in [
+        (FinishPattern::Blend, "Blend"),
+        (FinishPattern::Morph, "Morph"),
+        (FinishPattern::Waterline, "Waterline"),
+    ] {
+        // Set Parallel + Leave uncut first.
+        if let OpParams::Finish3D { pattern, waterlines, .. } = &mut harness.state_mut().state.op_ui.params {
+            *pattern = FinishPattern::Parallel;
+            *waterlines = true;
+        }
+        harness.run();
+        harness.get_by_label("Leave uncut").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Leave uncut").click();
+        harness.run();
+        assert!(matches!(harness.state().state.op_ui.params, OpParams::Finish3D { waterlines: false, .. }));
+
+        harness.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some("Parallel")).scroll_to_me();
+        harness.run();
+        harness.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some("Parallel")).click();
+        harness.run_steps(2);
+        harness.get_by_label(pat_label).scroll_to_me();
+        harness.run();
+        harness.get_by_label(pat_label).click();
+        harness.run_steps(2);
+        let draft = match &harness.state().state.op_ui.params {
+            OpParams::Finish3D { pattern, waterlines, .. } => (*pattern, *waterlines),
+            _ => panic!("kind drift"),
+        };
+        assert_eq!(draft, (target_pat, true), "switching to {pat_label} resets waterlines to true");
+    }
+
+    // Apply & Generate on Waterline works without refusal.
+    harness.get_by_label("Apply").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Apply").click();
+    harness.run();
+    {
+        let st = &mut harness.state_mut().state;
+        let cmd = GenerateOperation::new(&st.world, "3D Finish1").expect("generate Waterline after reset");
+        st.history.execute(&st.world, cmd);
+    }
+
+    // Even if Waterline or Blend enters with waterlines: false, Steep flanks stays visible so the user can re-enable Waterlines.
+    for pat in [FinishPattern::Waterline, FinishPattern::Blend, FinishPattern::Morph] {
+        if let OpParams::Finish3D { pattern, waterlines, .. } = &mut harness.state_mut().state.op_ui.params {
+            *pattern = pat;
+            *waterlines = false;
+        }
+        harness.run();
+        assert!(harness.query_by_label("Steep flanks").is_some(), "{pat:?} with waterlines=false must show Steep flanks");
+        harness.get_by_label("Waterlines").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Waterlines").click();
+        harness.run();
+        assert!(matches!(harness.state().state.op_ui.params, OpParams::Finish3D { waterlines: true, .. }));
+    }
+}
+
+#[test]
 fn detect_holes_refuses_recognizes_and_undo_empties_again() {
     let mut harness = shell_harness();
     rack(&mut harness.state_mut().state, &["DR-0400"]);
@@ -4352,7 +4678,11 @@ fn sim_readout_names_the_op_and_the_verb() {
     assert_eq!(sc.ops.len(), 1);
     let s = super::shell::sim_readout(&sc, 0.0, Unit::Millimeters);
     assert!(s.starts_with("Contour1 · STANDBY · "), "before the first move: {s}");
-    let r = super::shell::sim_readout(&sc, sc.cum[0] * 0.5, Unit::Millimeters);
+    // #2901: the opening rapid starts over its entry; a zero-length
+    // opening takes no time, so probe the first rapid that does.
+    let ri = sc.segs.iter().position(|g| g.secs > 0.0).expect("a timed segment");
+    let r0 = if ri == 0 { 0.0 } else { sc.cum[ri - 1] };
+    let r = super::shell::sim_readout(&sc, r0 + (sc.cum[ri] - r0) * 0.5, Unit::Millimeters);
     assert!(r.starts_with("Contour1 · RAPID · "), "the contour opens on a rapid: {r}");
     let e = super::shell::sim_readout(&sc, sc.total, Unit::Millimeters);
     assert!(e.starts_with("Contour1 · END · "), "the finish says so: {e}");
@@ -4888,25 +5218,28 @@ fn close_property_editors_keep_stock_offsets_models_and_tools() {
 }
 
 #[test]
-fn close_tool_editor_window_keeps_the_tool() {
+fn close_tool_shape_editor_keeps_the_tool() {
     let mut harness = shell_harness();
     harness.state_mut().state.pending.push_back(CommandKind::Select(None));
     harness.state_mut().state.ui_target = UiTarget::None;
-    crate::actions::open_tool_editor(&mut harness.state_mut().state, "EM-0600-4FL");
+    crate::actions::open_tool_shape_editor(&mut harness.state_mut().state, "EM-0600-4FL");
     harness.run_steps(2);
-    assert!(harness.state().state.tool_editor.is_some());
-    let original_diameter = model::find_by_name(&harness.state().state.world, "EM-0600-4FL")
-        .and_then(|entity| model::tool_of(&harness.state().state.world, &entity))
-        .expect("seed tool").diameter;
-    harness.state_mut().state.tool_ui.diameter = original_diameter + 3.0;
+    assert!(harness.state().state.tool_shape_editor.is_some());
+    // A library holder pick is a shape draft: it goes with the window.
+    harness.state_mut().state.pick_library_holder("BT30 ER20");
+    assert!(harness.state().state.tool_profile_ui.library.is_some());
     harness.get_by_label("Close").click();
     harness.run_steps(2);
     let state = &harness.state().state;
-    assert!(state.tool_editor.is_none());
+    assert!(state.tool_shape_editor.is_none());
+    assert!(state.tool_profile_ui.library.is_none(), "the shape draft goes with the window");
     assert!(model::find_by_name(&state.world, "EM-0600-4FL").is_some());
-    crate::actions::open_tool_editor(&mut harness.state_mut().state, "EM-0600-4FL");
-    assert_eq!(harness.state().state.tool_ui.diameter, original_diameter,
-        "reopening discards the uncommitted draft");
+    crate::actions::open_tool_shape_editor(&mut harness.state_mut().state, "EM-0600-4FL");
+    harness.run_steps(2);
+    assert!(
+        harness.state().state.tool_profile_ui.library.is_none(),
+        "reopening starts a fresh shape draft"
+    );
 }
 
 #[test]
@@ -5164,12 +5497,6 @@ fn a_lathe_over_a_mill_post_offers_the_lathe_post_and_rides_undo() {
     );
 }
 
-mod dropdown_icon_rows;
-mod dropdown_theme;
-mod review_1710_evidence;
-mod guide_projects;
-mod guide_images;
-
 
 #[test]
 fn clipboard_keeps_review_notes_after_source_is_deleted() {
@@ -5186,3 +5513,11 @@ fn clipboard_keeps_review_notes_after_source_is_deleted() {
     let copy = model::find_by_name(&shell.state.world, "Contour1 Copy").expect("copy");
     assert_eq!(model::operation_meta_of(&shell.state.world, &copy).needs_review, meta.needs_review);
 }
+
+mod dropdown_icon_rows;
+mod dropdown_theme;
+mod review_1710_evidence;
+mod guide_projects;
+mod guide_images;
+mod step_units_prompt;
+mod chord_row;

@@ -47,27 +47,26 @@ impl Hole {
     }
 }
 
-/// A cross-drilled hole: the same round closed wall, standing on a
-/// RADIAL axis. Live tooling (M5.2 F2) points a drill from the +X
-/// or +Y turret position in toward the spindle axis, so the plunge
-/// runs along `dir` (the inward unit of that axis) and depth
-/// DECREASES the axis coordinate. `origin` is the MOUTH's center -
-/// the wall's highest coordinate along the axis, where the tool
-/// first meets steel - and the scalars ride `dir` from there:
-/// `entry_d = 0.0` at the mouth (kept for a future angled entry),
-/// `floor_d = -depth` at the floor. Recognition fits the circle in
-/// the plane the wall's vertices actually live in (YZ for an X
-/// hole, XZ for a Y one); the cycle plunges along `dir` with the
-/// move's tool pose stated, not down Z.
+/// A directed hole with its own mouth and inward unit plunge `dir`.
+/// Recognition reports radial X/Y holes from either side and reverse-Z
+/// holes that enter from below. `origin` is the mouth's center, at the
+/// wall end opposite the blind floor; it can be the low or high end.
+/// The travel scalars decrease into the hole: `entry_d = 0.0` at the
+/// mouth and `floor_d = -depth` at the floor. A point at scalar `d`
+/// is `origin - dir * d`.
+///
+/// The live-tooling generator accepts radial X/Y plunges with pose
+/// tags. It still refuses Z plunges. A reverse-Z recognition record
+/// preserves the actual mouth without promising an indexed cycle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrossHole {
     pub origin: Point3,
     pub dir: Point3,
     pub radius: f64,
-    /// Distance from `origin` along `dir` to the material's entry;
+    /// Negative travel from `origin` along `dir` to the material's entry;
     /// 0.0 for a mouth-on-the-face hole.
     pub entry_d: f64,
-    /// Distance from `origin` along `dir` to the floor: negative,
+    /// Negative travel from `origin` along `dir` to the floor:
     /// the drill's travel end. A through hole's floor is the far
     /// wall plus the exit allowance the cycle adds.
     pub floor_d: f64,
@@ -102,6 +101,10 @@ pub enum CycleChoice {
     Spot,
     Drill,
     Peck,
+    /// Full-retract pecking (#2443): the tool leaves the hole after each
+    /// peck ([`CycleKind::Deep`], G83). Auto reaches it only past four
+    /// diameters; this is the user's word for a deep or gummy hole.
+    Deep,
     Tap,
 
     Bore,
@@ -111,6 +114,12 @@ pub enum CycleChoice {
     /// Reaming (#1445): feed in, feed out ([`CycleKind::Ream`]). Never
     /// automatic - a reamer is the user's word, like Spot.
     Ream,
+    /// Fine boring (#1445, #1479): feed in, oriented spindle stop, shift
+    /// off the wall, rapid out ([`CycleKind::FineBore`]). The shift is a
+    /// required part of the choice, in micrometres along the X and Y of
+    /// the hole list - there is no default. Make it with
+    /// [`CycleChoice::fine_bore`]; never automatic.
+    FineBore { shift_x_um: i32, shift_y_um: i32 },
 }
 
 /// Which reference point on a twist drill the through-hole `break_through`
@@ -155,6 +164,13 @@ pub struct CycleParams<'a> {
     /// Whether `through_clear` measures from the full cutting diameter
     /// (adding [`drill_point_length`]) or from the drill tip (#2441).
     pub break_through_from: BreakThroughFrom,
+    /// The highest material over each hole, aligned with `holes` (#2443
+    /// review): the part and the stock as the program ahead leaves them,
+    /// read by the caller. Auto chooses its cycle by the depth from the
+    /// higher of this and the mouth, never above the R plane, so uncut
+    /// stock over a mouth counts as material. Empty (or a non-finite
+    /// entry): the mouth alone.
+    pub material_top: &'a [f64],
 }
 
 /// A spot drill's dimple depth below the entry plane, unless the floor
@@ -221,6 +237,18 @@ pub fn through_tip_run(
     Ok(clear + extra)
 }
 
+/// The depth of one peck (#4756). An entered peck (`> 0`) is the step:
+/// it is not changed. `<= 0` is the Auto rule: three diameters for a
+/// chip-break peck, one for a full-retract peck, not below 0.25 d. The
+/// caller's peck budget refuses a step that is too small for the travel.
+pub(super) fn peck_step(entered: f64, kind: CycleKind, d: f64) -> f64 {
+    if entered > 0.0 {
+        return entered;
+    }
+    let auto = if kind == CycleKind::Peck { 3.0 * d } else { d };
+    auto.max(0.25 * d)
+}
+
 /// G73 chip-break hop: up about a millimeter, snap the chip, continue.
 /// Published general practice for chip-breaking peck cycles.
 pub const CHIP_BREAK: f64 = 1.0;
@@ -237,21 +265,31 @@ pub const CHIP_BREAK: f64 = 1.0;
 /// to geometry the machine could not measure better.
 pub const FIT_TOL: f64 = 0.02;
 
+/// How close (mm) a depth must sit to an Auto limit to count as on it:
+/// one micron, under the posted resolution and far over float roundoff
+/// (a stock radius read as 25.000000000000004 must not flip the cycle).
+pub const AUTO_TOL: f64 = 1e-6;
+
 /// The Auto cycle law: the tool's kind speaks first (a tap taps, a
-/// boring bar bores); otherwise it is depth against the diameter -
+/// boring bar bores, a reamer reams, a counterbore plunges once); otherwise it is depth against the diameter -
 /// one length or less is a plain drill, up to four diameters a
 /// chip-break peck, deeper gets full-retract pecks and the dwell word
 /// (G83's shape). Spot is never automatic: it is what the user says it
-/// is.
+/// is. Both limits are inclusive within [`AUTO_TOL`], so a depth that
+/// lands on a limit picks the same cycle on every system (#2443 review).
 #[must_use]
 pub fn auto_kind(tool_kind: ToolKind, depth: f64, diameter: f64) -> CycleKind {
     match tool_kind {
         ToolKind::Tap => CycleKind::Tap,
         ToolKind::Bore => CycleKind::Bore,
+        // #3573: a reamer reams (feed in, feed out), and a counterbore
+        // cuts one plunge to its depth - a flat face never pecks.
+        ToolKind::Reamer => CycleKind::Ream,
+        ToolKind::Counterbore => CycleKind::Drill,
         _ => {
-            if depth <= diameter {
+            if depth <= diameter + AUTO_TOL {
                 CycleKind::Drill
-            } else if depth <= 4.0 * diameter {
+            } else if depth <= 4.0 * diameter + AUTO_TOL {
                 CycleKind::Peck
             } else {
                 CycleKind::Deep

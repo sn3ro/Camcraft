@@ -5,7 +5,7 @@
 //! reached by a tool finishing that wall, as cut the whole wall's
 //! height. The law that fixes it (lateral slack of `tol` on the gouge
 //! verdict) and the real-gouge convictions are pinned with the kernel
-//! in `crates/sim/tests/wall_slack.rs`; this file is the issue's jobs,
+//! in `crates/sim/tests/gouge_laws/wall_slack.rs`; this file is the issue's jobs,
 //! driven through the MCP tools and the commands as reported.
 //!
 //! Gate map (M4.4): covers app::mcp, app::posting_sim, app::stock_sim, sim::stock_sim.
@@ -99,7 +99,8 @@ fn a_3d_finish_in_the_users_box_stock_reads_no_gouge_at_its_wall() {
         feed: 1200.0,
         plunge_feed: 300.0,
         climb: true,
-        blend_turns: false,
+        blend_turns: false, blend_radius: None,
+        picks: Default::default(),
     };
     let params = operation::retype_params(&base, kind);
     h.execute(&world, CreateOperation::new(&world, "Finish1", "BN-0600", SrcRef::Entity(name), params).expect("create"));

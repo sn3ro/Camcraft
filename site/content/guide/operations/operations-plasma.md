@@ -17,8 +17,8 @@ Blue shows the operation travel; dashed orange shows approach and retract; gray 
 ## The machine, the tool and the post
 
 **A plasma table.** Plasma Profile needs a setup whose machine is a
-plasma table, such as the built-in **Tormach 1300PL**; a mill, lathe or
-mill-turn is refused ("a Plasma Profile operation is plasma cutting work;
+plasma table, such as the built-in **Tormach 1300PL**; a mill, a lathe or
+a mill-turn (live tooling) machine is refused ("a Plasma Profile operation is plasma cutting work;
 the setup's machine is a ... - mount a plasma table first"). A plasma
 table in turn takes no other kind ("... the setup's machine is a plasma
 table, which cuts only plasma operations (a Plasma Profile)").
@@ -38,7 +38,39 @@ judged instead by the plasma laws at the post gate (below).
 
 ## Plasma Profile
 
+<!-- catalog:examples:start -->
+**Example cases**
+
+No catalog case yet.
+<!-- catalog:examples:end -->
+
 {{ <icon name="op-plasma-profile" /> }} ![Top view of torch travel from a pierce point along the lead and outer plate profile.](../../../operation-paths.svg#PlasmaProfile)
+
+Plasma Profile takes a start point and an exit point. The pierce is at
+the lead-in that lands on the start point. The lead-out and the torch off
+are at the exit point. A pick that a plasma law cannot hold is refused by
+name.
+
+### Stored torch recipes
+
+A plasma torch can store cut-data recipes by material and exact plate
+thickness. Each recipe states its cut feed and kerf. It can also hold cut,
+pierce and transfer heights, pierce delay, puddle-jump percentage and dwell,
+amperage, arc voltage, pierce capacity and an edge-start flag. Blank
+optional values mean the controller's own table; no cut-chart values are
+supplied or inferred.
+
+Recipes enter through a project, a tool library or an MCP tool definition.
+The tool editor preserves them but has no recipe editor yet. **Stored
+recipes do not set operation parameters, toolpaths or posted output yet.**
+Continue to set the operation or controller table explicitly.
+
+A bad recipe is refused by tool name. Thickness, kerf and feed must be
+positive. Duplicate material-and-thickness entries are refused. A plate
+thicker than the stated pierce capacity requires an edge start. Material
+alone never selects a thickness recipe, and no nearest thickness is used.
+
+### Operation settings
 
 **For:** cutting parts out of flat plate: one through-cut per contour,
 with the kerf offset to the waste side, arc leads, holes before the
@@ -105,6 +137,12 @@ named on the line:
   through a part already cut";
 - "kerf crossing: contour C... comes within a kerf of contour C...'s cut -
   the torch height control can dive into the open kerf".
+
+The two warnings do not hold the post. Verify lists each one as a finding
+of the kind `plasma_kerf_crossing` or `plasma_tip_up`, with
+`blocks_post: false`. The same text is in the operation's warnings. Read
+them before you post: a clean verify result does not mean that there are
+no plasma warnings.
 
 **Common refusals:** "plasma profile: no contour to cut"; "picked contour
 ... crosses itself - a cut path cannot cross its own kerf"; "picked
