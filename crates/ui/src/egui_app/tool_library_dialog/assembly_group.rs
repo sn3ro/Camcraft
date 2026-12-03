@@ -21,7 +21,7 @@ use camcraft_app::holder_library::{self, Clamp, HolderEntry};
 use camcraft_app::units::{self, Unit};
 
 use crate::state::{State, is_spun_kind};
-use crate::egui_app::layout::{list_row};
+use crate::egui_app::layout::list_row;
 
 /// The group's heading, and its AccessKit name.
 pub(crate) const HEADING: &str = "ASSEMBLY: HOW THIS TOOL SITS IN A HOLDER";

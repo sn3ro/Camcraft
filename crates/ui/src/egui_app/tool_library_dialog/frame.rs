@@ -9,12 +9,12 @@
 //! Provenance: our own dialog frame after the #3663 mock-ups and the egui
 //! panel docs; no HSMWorks material involved.
 
-use egui::{Align, Button, Layout, RichText, Ui, WidgetInfo, Role};
+use egui::{Align, Layout, RichText, Ui, WidgetInfo, Role};
 
 use super::super::{colorvision, error_text};
 use crate::state::{ErrorScope, LibraryPage, State, ToolSource};
 use camcraft_app::tools::ToolKind;
-use crate::egui_app::layout::{button, glyph_button, list_row};
+use crate::egui_app::layout::{button, button_enabled, glyph_button, list_row};
 
 /// The way back from an editor to its list.
 pub(crate) const BACK: &str = "‹ List";
@@ -197,8 +197,7 @@ pub(crate) fn footer(ui: &mut Ui, state: &State, face: &Face, draft: &Draft) -> 
                 if button(ui, CANCEL).on_hover_text("drop the unapplied draft and go back to the list").clicked() {
                     ask = Some(Ask::Cancel);
                 }
-                if ui
-                    .add_enabled(!state.library_draft_changed(), Button::new(DUPLICATE))
+                if button_enabled(ui, !state.library_draft_changed(), DUPLICATE)
                     .on_hover_text(DUPLICATE_TOOL_HINT)
                     .on_disabled_hover_text(DUPLICATE_DIRTY)
                     .clicked()

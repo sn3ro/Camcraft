@@ -19,7 +19,7 @@ use camcraft_app::units::{self, Unit};
 
 use super::holders::{self, READ_ONLY};
 use crate::state::State;
-use crate::egui_app::layout::{checkbox, list_row};
+use crate::egui_app::layout::{button_enabled, checkbox, list_row};
 
 #[cfg(test)]
 pub(crate) use super::holder_drawing::builds;
@@ -61,8 +61,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
         ui.weak(format!("holder · used by {}", count(users.len())));
         // #3898: only a holder with a taper is a built-in component.
         let id = format!("{}holder:{}", camcraft_app::component_library::BUILTIN_PREFIX, row.name);
-        if ui
-            .add_enabled(e.taper.is_some(), egui::Button::new(holders::COPY))
+        if button_enabled(ui, e.taper.is_some(), holders::COPY)
             .on_hover_text("a user holder in this document, made from this one, that you can edit (one undo step)")
             .on_disabled_hover_text("a straight-shank chuck states no shank size, so it is not a component")
             .clicked()

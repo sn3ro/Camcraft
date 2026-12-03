@@ -85,7 +85,7 @@ use egui::{Id, Ui};
 
 use crate::actions;
 use crate::state::{LibraryPage, State, ToolEditorTab, UiTarget};
-use crate::egui_app::layout::{vertical_rule};
+use crate::egui_app::layout::vertical_rule;
 
 /// The window's title, and its AccessKit name.
 pub(crate) const TITLE: &str = "Tool library";

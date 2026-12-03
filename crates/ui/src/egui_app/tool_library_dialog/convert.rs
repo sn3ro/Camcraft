@@ -16,7 +16,7 @@ use egui::{RichText, Ui};
 use camcraft_app::tool_convert::Verdict;
 
 use crate::state::{ComponentAction, State};
-use crate::egui_app::layout::{button, checkbox_enabled, list_row};
+use crate::egui_app::layout::{button, button_enabled, checkbox_enabled, list_row};
 
 /// The list header's button that opens the preview, and the page heading.
 pub(crate) const OPEN: &str = "Convert to components…";
@@ -85,8 +85,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
     let selection = view.selection();
     ui.horizontal_wrapped(|ui| {
         let fresh = view.at == done;
-        if ui
-            .add_enabled(fresh && !selection.is_empty(), egui::Button::new(APPLY))
+        if button_enabled(ui, fresh && !selection.is_empty(), APPLY)
             .on_hover_text("give each ticked tool its component stack: one undo step")
             .clicked()
         {

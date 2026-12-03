@@ -12,7 +12,7 @@ use egui::{RichText, Ui};
 use camcraft_app::tools::{Tool, ToolKind};
 
 use crate::state::ToolCategory;
-use crate::egui_app::layout::{list_row};
+use crate::egui_app::layout::list_row;
 
 /// The groups and their categories, in the order the column shows them.
 pub(crate) const GROUPS: [(&str, &[ToolCategory]); 4] = [

@@ -14,7 +14,7 @@ use camcraft_app::operation::{self, OpStatus};
 use camcraft_app::model;
 
 use crate::state::State;
-use crate::egui_app::layout::{list_row_wrapped};
+use crate::egui_app::layout::list_row_wrapped;
 
 /// The help line under the CUTTER heading.
 pub(crate) const CUTTER_HELP: &str = "Cutter geometry changes the toolpaths of every operation that uses this tool.";

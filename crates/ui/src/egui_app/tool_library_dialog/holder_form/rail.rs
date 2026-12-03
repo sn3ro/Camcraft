@@ -5,7 +5,7 @@ use egui::Ui;
 
 use super::super::holders;
 use crate::state::State;
-use crate::egui_app::layout::{selectable_row};
+use crate::egui_app::layout::selectable_row;
 
 pub(in crate::egui_app) const HEADING: &str = "Holders by taper";
 

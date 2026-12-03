@@ -35,7 +35,7 @@ use camcraft_app::tool_assembly as ta;
 pub(crate) use crate::state::candidates;
 use crate::egui_app::fields::numeric::{Field, add};
 use crate::state::{ComponentAction, StackDraft, StackValues, State, SwapOffer};
-use crate::egui_app::layout::{button, button_enabled, list_row};
+use crate::egui_app::layout::{button, button_enabled, list_row, small_button};
 
 pub(crate) const HEADING: &str = "Component stack";
 pub(crate) const ADD: &str = "Add component";
@@ -113,8 +113,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
                 list_row(ui, row.map_or("-", |(_, s, _)| super::components::status_text(s)));
                 ui.horizontal(|ui| {
                     if let Some((r, _, users)) = row
-                        && ui
-                            .small_button(format!("Edit {}", r.component.name()))
+                        && small_button(ui, format!("Edit {}", r.component.name()))
                             .on_hover_text(format!("edit this shared component: {} tool(s) use it", users.len()))
                             .clicked()
                     {
@@ -155,15 +154,13 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
     let mut ask = swap.map(|links| ComponentAction::SetStack { tool: name.clone(), links: Some(links) });
     ui.horizontal_wrapped(|ui| {
         let changed = Some(&draft.links) != stored.as_ref() && !draft.links.is_empty();
-        if ui
-            .add_enabled(changed, egui::Button::new(APPLY))
+        if button_enabled(ui, changed, APPLY)
             .on_hover_text("build the tool from this stack: its record and holder body follow (one undo step)")
             .clicked()
         {
             ask = Some(ComponentAction::SetStack { tool: name.clone(), links: Some(draft.links.clone()) });
         }
-        if ui
-            .add_enabled(stored.is_some(), egui::Button::new(DETACH))
+        if button_enabled(ui, stored.is_some(), DETACH)
             .on_hover_text("drop the stack; the tool keeps its record and body as they are (one undo step)")
             .clicked()
         {

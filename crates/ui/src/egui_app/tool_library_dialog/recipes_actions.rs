@@ -14,7 +14,7 @@ use camcraft_app::tools::WorkMaterial;
 
 use super::recipes_fill::{add_material, addable, copy_rows, copyable, suggest, suggest_refusal};
 use crate::state::State;
-use crate::egui_app::layout::{button};
+use crate::egui_app::layout::{button, button_enabled};
 
 /// The menu button that adds a row for a material.
 pub(crate) const ADD: &str = "Add material…";
@@ -113,8 +113,7 @@ fn copy_button(ui: &mut Ui, state: &mut State) {
                     .and_then(|e| model::tool_of(&state.world, &e))
                     .map(|t| copyable(&t.cutting).copied().collect())
                     .unwrap_or_default();
-                let b = ui
-                    .add_enabled(!rows.is_empty(), egui::Button::new(n.as_str()))
+                let b = button_enabled(ui, !rows.is_empty(), n.as_str())
                     .on_disabled_hover_text(format!("tool {n} has no material rows"));
                 if b.clicked() {
                     let count = copy_rows(&mut state.tool_ui, &rows);

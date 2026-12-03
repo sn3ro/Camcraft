@@ -37,7 +37,7 @@ use super::model::{self, ToolModel};
 use super::side_view;
 use crate::egui_app::tool_model_view::{self as model_view, Part, PartInks, tool_ground, View};
 use crate::state::{EditorFace, Orbit, PreviewMode, State};
-use crate::egui_app::layout::{checkbox};
+use crate::egui_app::layout::checkbox;
 
 /// The labels of the two display toggles (#3897).
 pub(crate) const DIMS: &str = "Dimensions";

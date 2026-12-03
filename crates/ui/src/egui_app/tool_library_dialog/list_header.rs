@@ -53,8 +53,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
         let w = (ui.available_width() - BUTTONS_W - guide_width).max(120.0);
         search_box(ui, &mut state.tool_search, w);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            convert = ui
-                .button(super::convert::OPEN)
+            convert = button(ui, super::convert::OPEN)
                 .on_hover_text("give the standalone tools of this document component stacks: a preview first, then one undo step")
                 .clicked();
             export = browser_files::button(
