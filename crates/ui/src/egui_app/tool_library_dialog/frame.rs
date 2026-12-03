@@ -43,6 +43,13 @@ pub(crate) const DUPLICATE_TOOL_HINT: &str =
 /// Why the tool editor's Duplicate is disabled: the draft has unapplied
 /// edits, which the copy would not carry (#4340).
 pub(crate) const DUPLICATE_DIRTY: &str = "the draft has unapplied changes: Apply or Cancel them first";
+/// #4506: the same, naming each draft that holds unapplied edits.
+pub(crate) fn duplicate_dirty(drafts: &[&str]) -> String {
+    if drafts.is_empty() {
+        return DUPLICATE_DIRTY.to_owned();
+    }
+    format!("unapplied changes in {}: Apply or Cancel them first", drafts.join(", "))
+}
 
 /// What the window shows; the header and the footer follow it.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,9 +204,10 @@ pub(crate) fn footer(ui: &mut Ui, state: &State, face: &Face, draft: &Draft) -> 
                 if button(ui, CANCEL).on_hover_text("drop the unapplied draft and go back to the list").clicked() {
                     ask = Some(Ask::Cancel);
                 }
-                if button_enabled(ui, !state.library_draft_changed(), DUPLICATE)
+                let drafts = state.unapplied_drafts();
+                if button_enabled(ui, drafts.is_empty(), DUPLICATE)
                     .on_hover_text(DUPLICATE_TOOL_HINT)
-                    .on_disabled_hover_text(DUPLICATE_DIRTY)
+                    .on_disabled_hover_text(duplicate_dirty(&drafts))
                     .clicked()
                 {
                     ask = Some(Ask::Duplicate);
