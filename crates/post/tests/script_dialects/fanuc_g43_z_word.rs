@@ -5,7 +5,7 @@
 //! (TOS) = 0 moves Z by the offset itself, a move the program never
 //! states (B-64604EN-2, 6.1 and 6.2). With the Z word in the block both
 //! settings go straight to the compensated clearance height. A stream
-//! that states no plane keeps the bare block and is warned by name.
+//! that states no plane is refused at its first traverse (#1633).
 //! Provenance: our own tests over our own post and stream format.
 //!
 //! Gate map (M4.4): covers assets/posts/fanuc.cps.
@@ -110,15 +110,17 @@ ENDSECTION
     assert_eq!(motions, &["G00 Z50.8", "G00 X0. Y0. Z50.8"], "{}", out.program);
 }
 
+/// No plane: no height to put in the block, and the first X/Y traverse
+/// is refused by name (#1633), so the program is not written.
 #[test]
-fn with_no_stated_plane_the_bare_g43_block_is_warned_by_name() {
+fn with_no_stated_plane_the_program_is_refused_by_name() {
     let out = post(&two_tools(""));
-    let named: Vec<&String> = out
-        .warnings
-        .iter()
-        .filter(|w| w.contains("G43 H01") && w.contains("5006 bit 6") && w.contains("no clearance height stated"))
-        .collect();
-    assert_eq!(named.len(), 1, "warned by name, once: {:?}\n{}", out.warnings, out.program);
+    assert!(
+        out.warnings.iter().any(|w| w.contains("first X/Y traverse") && w.contains("no clearance height stated")),
+        "{:?}\n{}",
+        out.warnings,
+        out.program
+    );
 }
 
 /// Every committed Fanuc mill golden: no G43 block without its Z word.

@@ -1083,18 +1083,15 @@ var traverseRefused = false;  // #1633: once per program
 // nothing. So the offset comes on in a rapid to the section's clearance
 // height (else its retract plane) in the same block: on both settings Z
 // goes straight to the compensated height. g43Z is that height, which
-// the first traverse then does not state a second time.
+// the first traverse then does not state a second time. A section with
+// neither plane keeps the bare block: its first X/Y traverse is refused
+// by name (#1633), a counted warning that blocks the write.
 var g43Z = null;
-var g43Refused = false;       // #6320: once per program
 function lengthOffsetOn() {
   var c = traverseZ(null);
   g43Z = c;
-  if (c !== null) { block(["G00", "G43", "H" + pad2(tNo), wo("Z", c, orgZ)]); return; }
-  block(["G43", "H" + pad2(tNo)]);
-  if (!g43Refused) {
-    g43Refused = true;
-    msg("G43 H" + pad2(tNo) + " with no clearance height stated (no ClearancePlane or RetractPlane) - a control with parameter 5006 bit 6 = 0 moves Z by the offset on this block");
-  }
+  if (c !== null) block(["G00", "G43", "H" + pad2(tNo), wo("Z", c, orgZ)]);
+  else block(["G43", "H" + pad2(tNo)]);
 }
 function traverseZ(z) {
   var c = has(clearZ) ? clearZ : (has(hopZ) ? hopZ : null);
