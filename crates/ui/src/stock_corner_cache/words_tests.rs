@@ -57,4 +57,20 @@ fn a_replaced_stock_changes_the_cached_origin_words() {
     let fresh = camcraft_app::setup_origin::origin_words(&state.world, None, &len);
     assert_eq!(after, fresh, "the cached words are the words of the new stock");
     assert_ne!(after, before, "the stock top moved below the work zero, so the words changed");
+    // This order (no read() call) pins the stamp check; the read()-first order
+    // above pins the `.clear()`.
+    state.history.execute(
+        &state.world,
+        SetStock::new(
+            &state.world,
+            StockShape::Box { dx: 100.0, dy: 60.0, dz: 20.0 },
+            Location { pos: Point3::new(50.0, 30.0, 0.0), ..Location::default() },
+        )
+        .expect("stock"),
+    );
+    assert_eq!(
+        super::origin_words(&state, None, u, &len),
+        before,
+        "the stock is back, so the words are the first ones again, not the cached new-stock words"
+    );
 }
