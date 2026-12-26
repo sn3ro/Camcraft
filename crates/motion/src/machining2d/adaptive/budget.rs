@@ -198,7 +198,7 @@ pub(super) fn least_work(len: f64, cap: f64, r: f64) -> (f64, f64) {
 /// and `len` long that would need `revs` revolutions at least.
 pub(super) fn too_long(width: f64, len: f64, revs: f64) -> String {
     format!(
-        "is refused: the area is a long narrow channel {width:.1} mm wide and ~{len:.0} mm long at this load - one adaptive spiral would need at least {revs:.0} revolutions along it, each round a ring up to ~{:.0} mm long: too narrow and long to plan (split the area or use another strategy)", 2.0 * len
+        "is refused: the area is a long narrow channel {width:.1} mm wide and ~{len:.0} mm long; at this load one adaptive spiral would need at least {revs:.0} revolutions along it, each round a ring up to ~{:.0} mm long: too narrow and long to plan (split the area or use another strategy)", 2.0 * len
     )
 }
 
@@ -242,7 +242,7 @@ mod tests {
         assert!(slot < 0.1 * LEAST_WORK_MAX && band > 1.5 * LEAST_WORK_MAX, "slot {slot}, band {band}");
         let text = too_long(14.0, 275.0, revs);
         assert!(text.contains("14.0 mm wide"), "{text}");
-        assert!(text.contains("a long narrow channel") && text.contains("at this load"), "{text}");
+        assert!(text.contains("a long narrow channel") && text.contains("; at this load one adaptive spiral"), "{text}");
         assert!(!text.contains("band round a part"), "{text}");
         assert_eq!(channel_len(10.0, 0.0), f64::INFINITY);
     }
@@ -273,6 +273,12 @@ mod tests {
         // At default load (cap ~ 1.8 mm) the inset T still needs ~2.4k tool radii
         // (> LEAST_WORK_MAX = 2000), recorded in docs/decisions/8298-adaptive-t-pocket-channel.md.
         assert!(new_work > LEAST_WORK_MAX && new_work < 3_000.0, "unexpected new_work {new_work}");
+        // The refusal for this T pocket reads as a long narrow channel at this load.
+        let len = channel_len(reg.area(), hw);
+        let (_, revs) = least_work(len, cap, 4.0);
+        let text = too_long(2.0 * (hw + 4.0), len, revs);
+        assert!(text.contains("a long narrow channel 27.4 mm wide"), "{text}");
+        assert!(!text.contains("round a part"), "{text}");
     }
 
     #[test]
