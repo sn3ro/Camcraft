@@ -198,7 +198,7 @@ pub(super) fn least_work(len: f64, cap: f64, r: f64) -> (f64, f64) {
 /// and `len` long that would need `revs` revolutions at least.
 pub(super) fn too_long(width: f64, len: f64, revs: f64) -> String {
     format!(
-        "is refused: the area is a channel {width:.1} mm wide and ~{len:.0} mm long (the band round a part?) - one adaptive spiral would need at least {revs:.0} revolutions along it, each round a ring up to ~{:.0} mm long: too narrow and long to plan", 2.0 * len
+        "is refused: the area is a long narrow channel {width:.1} mm wide and ~{len:.0} mm long at this load - one adaptive spiral would need at least {revs:.0} revolutions along it, each round a ring up to ~{:.0} mm long: too narrow and long to plan (split the area or use another strategy)", 2.0 * len
     )
 }
 
@@ -240,7 +240,10 @@ mod tests {
         let (slot, _) = least_work(channel_len(200.0, 2.0), cap, 5.0);
         let (band, revs) = least_work(channel_len(1100.0, 2.0), cap, 5.0);
         assert!(slot < 0.1 * LEAST_WORK_MAX && band > 1.5 * LEAST_WORK_MAX, "slot {slot}, band {band}");
-        assert!(too_long(14.0, 275.0, revs).contains("14.0 mm wide"));
+        let text = too_long(14.0, 275.0, revs);
+        assert!(text.contains("14.0 mm wide"), "{text}");
+        assert!(text.contains("a long narrow channel") && text.contains("at this load"), "{text}");
+        assert!(!text.contains("band round a part"), "{text}");
         assert_eq!(channel_len(10.0, 0.0), f64::INFINITY);
     }
 
