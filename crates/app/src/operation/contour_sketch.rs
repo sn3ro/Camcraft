@@ -359,9 +359,11 @@ pub(super) fn generate_plan(
             Ok(next) => {
                 super::contour_sketch_open::check_unset_path(&walls, item, &next, cp)
                     .map_err(|error| error.after_moves(&path.moves))?;
-                let notes = next.notes.clone();
+                // #9483: a path with no move yet (loops held whole) is replaced by `next`, notes and all.
+                let mut notes = std::mem::take(&mut path.notes);
+                append_notes(&mut notes, next.notes.clone());
                 path = if path.moves.is_empty() { next } else { stitch(path, next) };
-                append_notes(&mut path.notes, notes);
+                path.notes = notes;
             }
             Err(e) if multi_items && is_avoid_empty_room(&e, spec_opt) => {
                 blocked_err.get_or_insert_with(|| super::contour_sketch_open::label_sided(item, e));

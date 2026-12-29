@@ -22,6 +22,9 @@ mod sketch_area_lost_loop;
 mod sketch_area_lost_loop_cache;
 #[path = "contour_dxf_sketch/sketch_area_mcp.rs"]
 mod sketch_area_mcp;
+// #9483: a held closed loop keeps its tab note when an open chain follows.
+#[path = "contour_dxf_sketch/held_tab_note.rs"]
+mod held_tab_note;
 // #4581: move sketch chains between layers, split a multi-part profile.
 #[path = "contour_dxf_sketch/sketch_edit.rs"]
 mod sketch_edit;
