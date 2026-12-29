@@ -13,7 +13,11 @@ at its lead; only its infeed has the plunge feed.
   gives the feed per turn. A row that names the material can lower the turning
   data, and it cannot raise it.
 - **The speed is the one that is commanded**, not the one that a maximum of the
-  machine, the chuck or the tool leaves. With a lower one the F would go up.
+  machine, the chuck or the tool leaves. The post divides the feed by the speed that
+  the section commands, so only that speed makes the F the number that the insert
+  states. A capped chuck with feed per minute is G96 with G98: the Haas and Doosan
+  lathe posts refuse that pair since #9671 (see #9661), so no F is written there. The
+  other lathe posts feed per revolution and have no such case.
 - **This change only lowers a feed.** Each start feed is at most the fixed one of
   before, 1200 and 300. So no program can feed faster than before it, also with a
   number that the insert states wrongly high.
@@ -30,7 +34,9 @@ at its lead; only its infeed has the plunge feed.
   for. So a feed that nobody typed goes down also after a material without a row.
   It raises none, because the document does not say who typed a number. #9497 stores
   that, so a faster insert can raise a feed there. An edit of the insert between two
-  materials can leave the feed as it is; the warning names it.
+  materials can leave the feed as it is; the warning names it. A change of the
+  material counts the start values of each insert of the document, so the feed
+  of an insert that was replaced goes down too (#9723).
 - **An operation that feeds above its insert gets a warning** and never a
   refusal. It uses the chip load warning (`chip_pair`), so the gate, each post,
   the operation row and MCP show it. Its factor is held to the limit of that
