@@ -219,6 +219,29 @@ fn a_blade_a_gauge_and_a_thread_are_judged_by_the_feed_that_they_post() {
     }
 }
 
+/// #9723: insert B replaces A and states more; then the material is one where B
+/// states less than A did. The feed that A gave is no start value of B, and it
+/// is no typed number: it goes down to what B states for the material.
+#[test]
+fn a_feed_of_a_replaced_insert_does_not_stay_above_the_insert_after_a_material() {
+    let (world, mut h, op) = example("cone-thread", "facing");
+    let a = with_insert(&world, &mut h, &op, |t| (t.rpm, t.feed, t.turning, t.cutting) = (2000.0, 300.0, None, Vec::new()));
+    new_like(&world, &mut h, &op, &a, &json!({ "spindle_rpm": 2000.0 }));
+    assert_eq!(feeds(&world), (300.0, 150.0));
+    let rows = vec![CuttingRow::plain(None, 2000.0, 800.0), steel(2000.0, 200.0)];
+    let b = Tool { cutting: rows, ..a.clone() };
+    h.execute(&world, AddTool::new(&world, "B", b).expect("insert B"));
+    swap(&world, &mut h, "B");
+    assert_eq!(feeds(&world), (300.0, 150.0), "B states more: nothing goes up");
+    h.execute(&world, SetStockMaterial::new(&world, Some(WorkMaterial::MildSteel)).expect("steel"));
+    assert_eq!(feeds(&world), (200.0, 100.0), "B states 0.1 mm for one turn in steel");
+    // A typed number above that stays, as before.
+    set_feeds(&world, &mut h, 250.0, 100.0);
+    h.execute(&world, SetStockMaterial::new(&world, None).expect("no material"));
+    h.execute(&world, SetStockMaterial::new(&world, Some(WorkMaterial::MildSteel)).expect("steel"));
+    assert_eq!(feeds(&world).0, 250.0);
+}
+
 fn set_plunge(p: &mut OpParams, to: f64) {
     match p {
         OpParams::Threading { plunge_feed, .. } => *plunge_feed = to,

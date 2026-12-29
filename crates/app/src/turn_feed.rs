@@ -16,8 +16,10 @@
 //!   two is at most the start value of the kind.
 //! - Another insert, or another material, can lower a feed that is still a start
 //!   value: that of the kind, or that of the insert before for ANY of its materials,
-//!   so also after a material without a row. It raises none: the document does not
-//!   say who typed a number.
+//!   so also after a material without a row. A change of the material also counts
+//!   the start values of each other insert of the document (#9723): the feed of an
+//!   insert that was replaced is no typed number. It raises none: the document does
+//!   not say who typed a number.
 //! - Each stated feed above zero counts. A post that can only write it as F0
 //!   refuses it by name.
 //! - An operation that feeds above what its insert states gets a note
@@ -31,6 +33,7 @@
 
 use flecs_ecs::prelude::World;
 
+use crate::model;
 use crate::chip_pair::{BLOCK_FACTOR, Finding};
 use crate::cutting_rows::row_in;
 use crate::operation::{OpParams, seed_params};
@@ -126,9 +129,9 @@ fn same(a: f64, b: f64) -> bool {
 /// `params` after the change from `was` to `now`. A feed that is still a start value,
 /// of the kind or of `was` in any material, goes down to that of `now`. Nothing goes up, and a typed
 /// number stays. `None` when nothing moves.
-fn follow(params: &OpParams, was: Option<Run<'_>>, now: Run<'_>) -> Option<OpParams> {
+fn follow(params: &OpParams, was: &[Run<'_>], now: Run<'_>) -> Option<OpParams> {
     let kind = kind_start(params)?;
-    let starts: Vec<Feeds> = std::iter::once(kind).chain(was.into_iter().flat_map(|w| w.starts(kind))).collect();
+    let starts: Vec<Feeds> = std::iter::once(kind).chain(was.iter().flat_map(|w| w.starts(kind))).collect();
     let to = now.start(kind);
     let mut next = params.clone();
     let (feed, plunge) = feeds_mut(&mut next)?;
@@ -167,15 +170,20 @@ pub(crate) fn at_own_speed(world: &World, mut params: OpParams, tool: &str, own:
 pub fn on_tool_change(world: &World, setup: Option<&str>, params: &OpParams, own: Option<f64>, old: &str, new: &Tool) -> Option<OpParams> {
     let material = crate::stock_material::in_force(world, setup);
     let old = tool_named(world, old);
-    follow(params, old.as_ref().map(|tool| Run { tool, material, own }), Run { tool: new, material, own })
+    let was: Vec<Run<'_>> = old.iter().map(|tool| Run { tool, material, own }).collect();
+    follow(params, &was, Run { tool: new, material, own })
 }
 
 /// The parameters of `op` on `tool` when the material goes from `prev` to
 /// `next`. `None` when nothing moves.
 #[must_use]
-pub(crate) fn on_material_change(op: &Operation, tool: &Tool, prev: Option<WorkMaterial>, next: Option<WorkMaterial>) -> Option<OpParams> {
-    let at = |material| Run { tool, material, own: op.spindle_rpm };
-    follow(&op.params, Some(at(prev)), at(next))
+pub(crate) fn on_material_change(world: &World, op: &Operation, tool: &Tool, prev: Option<WorkMaterial>, next: Option<WorkMaterial>) -> Option<OpParams> {
+    let at = |tool, material| Run { tool, material, own: op.spindle_rpm };
+    // #9723: a feed that an insert gave before the insert was replaced is in no
+    // start value of this one, so the start values of each insert of the document count.
+    let others: Vec<Tool> = model::named_entities(world).into_iter().filter_map(|(_, e)| model::tool_of(world, &e)).collect();
+    let was: Vec<Run<'_>> = std::iter::once(at(tool, prev)).chain(others.iter().map(|t| at(t, prev))).collect();
+    follow(&op.params, &was, at(tool, next))
 }
 
 fn tool_named(world: &World, name: &str) -> Option<Tool> {
