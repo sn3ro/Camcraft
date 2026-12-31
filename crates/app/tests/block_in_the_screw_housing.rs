@@ -9,7 +9,7 @@
 use flecs_ecs::prelude::World;
 
 use camcraft_app::accessory::Accessory;
-use camcraft_app::commands::{AccessoryPlacement, AddTool, CreateOperation, GenerateOperation, History, InsertAccessory, InsertVise, SetStock, VisePlacement};
+use camcraft_app::commands::{AccessoryPlacement, AddTool, CreateOperation, GenerateOperation, History, InsertAccessory, InsertVise, MoveFixture, SeatFixture, SetStock, VisePlacement};
 use camcraft_app::drilling::{CycleChoice, Hole};
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::{Point3, quat_from_axis_angle, quat_mul, quat_rotate_point};
@@ -62,22 +62,32 @@ fn job(size: &str, turn: f64) -> Job {
 }
 
 impl Job {
-    fn block(&mut self, [length, width, height]: [f64; 3], at: Location) -> String {
-        let what = Accessory::Block { length, width, height };
-        let cmd = InsertAccessory::new(&self.world, &what, None, AccessoryPlacement::At(at)).expect("block");
+    fn piece(&mut self, what: &Accessory, at: Location) -> String {
+        let cmd = InsertAccessory::new(&self.world, what, None, AccessoryPlacement::At(at)).expect("accessory");
         let name = cmd.name().to_owned();
         self.h.execute(&self.world, cmd);
         name
     }
 
-    /// A block of `sizes` with the middle of its underside at `(x, y, z)` in the frame of the
-    /// vise, turned by `deg` about Z in that frame.
-    fn block_in_frame(&mut self, sizes: [f64; 3], (x, y, z): (f64, f64, f64), deg: f64) -> String {
+    fn block(&mut self, [length, width, height]: [f64; 3], at: Location) -> String {
+        self.piece(&Accessory::Block { length, width, height }, at)
+    }
+
+    /// The place `(x, y, z)` in the frame of the vise (the middle of the underside of a piece
+    /// there), turned by `deg` about Z in that frame.
+    fn in_frame(&self, (x, y, z): (f64, f64, f64), deg: f64) -> Location {
         let rot = quat_from_axis_angle(2, self.turn.to_radians());
         let frame = Location { pos: quat_rotate_point(rot, Point3::new(0.0, HALF, -UNDER)), rot };
         let q = quat_rotate_point(frame.rot, Point3::new(x, y, z));
         let pos = Point3::new(q.x + frame.pos.x, q.y + frame.pos.y, q.z + frame.pos.z);
-        self.block(sizes, Location { pos, rot: quat_mul(frame.rot, quat_from_axis_angle(2, deg.to_radians())) })
+        Location { pos, rot: quat_mul(frame.rot, quat_from_axis_angle(2, deg.to_radians())) }
+    }
+
+    /// A block of `sizes` with the middle of its underside at `spot` in the frame of the
+    /// vise, turned by `deg` about Z in that frame.
+    fn block_in_frame(&mut self, sizes: [f64; 3], spot: (f64, f64, f64), deg: f64) -> String {
+        let at = self.in_frame(spot, deg);
+        self.block(sizes, at)
     }
 
     /// The screw housing in the frame of the vise: along its back face (the side of the bed),
@@ -93,10 +103,14 @@ impl Job {
 
     /// The hold on the block `name`, `deep` in the housing: it is there, and the only finding.
     fn in_the_housing(&self, name: &str, deep: f64, case: &str) -> Finding {
+        self.held(&format!("the block '{name}' stands {deep:.3} mm in the screw housing of the vise"), case)
+    }
+
+    /// The hold that says `words`: it is there, and the only finding.
+    fn held(&self, words: &str, case: &str) -> Finding {
         let mut found = self.found();
-        let words = format!("the block '{name}' stands {deep:.3} mm in the screw housing of the vise");
         assert!(
-            found.len() == 1 && found[0].level == Level::Hold && found[0].fixture == self.vise && found[0].what.contains(&words),
+            found.len() == 1 && found[0].level == Level::Hold && found[0].fixture == self.vise && found[0].what.contains(words),
             "{case}: {words}: {found:?}"
         );
         found.remove(0)
@@ -221,5 +235,93 @@ fn usual_stops_at_the_end_of_the_vise_give_no_hold() {
             j.clear(&case);
             j.posts(&case);
         }
+    }
+}
+
+const BLOCK: [f64; 3] = [10.0, 8.0, 15.0];
+
+/// A pair of parallels with its bars 4.5 mm each side of the middle, sunk 5 mm into the top of
+/// the housing: the hold names the pair, with the advice for a pair.
+#[test]
+fn a_pair_of_parallels_in_the_housing_is_held_with_the_pair_advice() {
+    for size in housed() {
+        for turn in TURNS {
+            let case = format!("{size}, turned {turn}, a pair 5 mm in the top of the housing");
+            let mut j = job(size, turn);
+            let (back, front, top) = j.housing();
+            let at = j.in_frame((0.0, 0.5 * (back + front), top - 5.0), 0.0);
+            let pair = j.piece(&Accessory::Parallels { height: 15.0, thickness: 5.0, length: 10.0, spacing: 4.0 }, at);
+            let hold = j.held(&format!("the parallels '{pair}' stand 5.000 mm in the screw housing of the vise"), &case);
+            assert_eq!(hold.refusal.as_deref(), Some("take the parallels out of the screw housing of the vise"), "{case}");
+            assert!(!hold.seats() && hold.hang.is_none(), "{case}: {hold:?}");
+            assert!(j.hole().expect_err(&case).contains(&pair), "{case}");
+        }
+    }
+}
+
+/// A block 5 mm into the front end of the housing: it comes out through that end, 5 mm, and
+/// not the length of the housing, its height or its width.
+#[test]
+fn a_block_in_the_front_end_goes_out_by_the_front_end() {
+    for size in housed() {
+        for turn in TURNS {
+            let case = format!("{size}, turned {turn}, 5 mm into the front end");
+            let mut j = job(size, turn);
+            let (_, front, _) = j.housing();
+            // Its 8 mm across the vise reach from 3 mm outside the end to 5 mm inside it.
+            let stop = j.block_in_frame(BLOCK, (0.0, front + 1.0, 0.0), 0.0);
+            drop(j.in_the_housing(&stop, 5.0, &case));
+            assert!(j.hole().expect_err(&case).contains(&stop), "{case}");
+        }
+    }
+}
+
+/// A block 5 mm into a side of the housing, on each side: it comes out through that side.
+#[test]
+fn a_block_in_a_side_goes_out_by_that_side() {
+    for size in housed() {
+        for turn in TURNS {
+            for side in [-1.0, 1.0] {
+                let case = format!("{size}, turned {turn}, 5 mm into the side at {side}");
+                let mut j = job(size, turn);
+                let (back, front, _) = j.housing();
+                // Its 10 mm along the vise reach from 5 mm inside the side to 5 mm outside it.
+                let stop = j.block_in_frame(BLOCK, (side * 0.5 * j.p.width, 0.5 * (back + front), 0.0), 0.0);
+                drop(j.in_the_housing(&stop, 5.0, &case));
+                assert!(j.hole().expect_err(&case).contains(&stop), "{case}");
+            }
+        }
+    }
+}
+
+/// A vise that stands 4 mm too high has a seat to offer. A block that stands 4 mm in its
+/// housing only for that is let go by the seat: it is offered and ends the hold. A block that
+/// still stands 5 mm in the housing after the seat is held, and no seat is offered
+/// (`still_in` reads the housing, not only the bed).
+#[test]
+fn a_seat_is_not_offered_while_the_block_stays_in_the_housing() {
+    for size in housed() {
+        let raised = |j: &mut Job| {
+            let at = j.in_frame((0.0, 0.0, 4.0), 0.0);
+            let up = MoveFixture::new(&j.world, &j.vise, at).expect("the vise goes up");
+            j.h.execute(&j.world, up);
+        };
+        let case = format!("{size}, the vise is 4 mm up, a block on the top of its housing");
+        let mut j = job(size, 0.0);
+        let (back, front, top) = j.housing();
+        let stop = j.block_in_frame(BLOCK, (0.0, 0.5 * (back + front), top), 0.0);
+        raised(&mut j);
+        let hold = j.in_the_housing(&stop, 4.0, &case);
+        assert!(hold.seats(), "{case}: {hold:?}");
+        let seat = SeatFixture::new(&j.world, &j.vise).unwrap_or_else(|e| panic!("{case}: {e}"));
+        j.h.execute(&j.world, seat);
+        j.clear(&case);
+
+        let case = format!("{size}, the vise is 4 mm up, a block 5 mm in the top of its housing");
+        let mut j = job(size, 0.0);
+        let stop = j.block_in_frame(BLOCK, (0.0, 0.5 * (back + front), top - 5.0), 0.0);
+        raised(&mut j);
+        let hold = j.in_the_housing(&stop, 9.0, &case);
+        assert!(!hold.seats() && hold.refusal.as_deref() == Some("take the block out of the screw housing of the vise"), "{case}: {hold:?}");
     }
 }

@@ -50,7 +50,7 @@ pub(super) fn blocks_of(what: &Accessory, at: &Location) -> Vec<(Sizes, Location
     }
 }
 
-/// Name each block and each pair  of setup `declared`, whose stock is from
+/// Name each block and each pair in the bed and the screw housing of setup `declared`, whose stock is from
 /// `from`: in the hold that its vise has already, else in one of its own.
 pub(super) fn judge(world: &World, declared: Option<&str>, from: &str, out: &mut Vec<Finding>) {
     let setup = declared.unwrap_or_default();

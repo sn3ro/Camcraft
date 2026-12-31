@@ -7,8 +7,10 @@
 //!   `housing_length` toward the jaws, from the floor up `housing_height`. A vise with no
 //!   housing (a self-centering one) has none to read.
 //! - **The depth is how far the block must go to come out**: up through the top, back through
-//!   the face at the bed, out through the front end or a side. The least of those. Under the
-//!   floor is the bed, read there.
+//!   the face at the bed, out through the front end or a side. The least of those. Each way
+//!   is worked out from the whole reach of the block, not from the part inside the housing: a
+//!   bar that goes past the housing has that much further to go. Under the floor is the bed,
+//!   read there.
 //! - **A touch is not steel in steel**: a share of up to [`TOL`] is none. A stop on the
 //!   housing, against its face or at the end of the vise has no finding.
 //!
@@ -28,8 +30,11 @@ pub(super) fn depth(p: &ViseParams, corners: &[[f64; 3]; 8]) -> Option<f64> {
     let front = p.jaw_body_depth - p.length;
     let floor = -p.seat_height();
     let housing: [Range; 3] = [(-0.5 * p.width, 0.5 * p.width), (front, front + p.housing_length), (floor, floor + p.housing_height)];
+    // The part of the block within the housing: on each axis its whole reach, and that reach
+    // cut to the housing (the share that counts as steel in steel).
+    let mut reach = [(0.0, 0.0); 3];
     let mut shared = [(0.0, 0.0); 3];
-    for (k, s) in shared.iter_mut().enumerate() {
+    for (k, (r, s)) in reach.iter_mut().zip(shared.iter_mut()).enumerate() {
         // The block is convex, and the housing is a box: the part of the block within the
         // housing on the two other axes has its ends on the faces of the block.
         let mut on = (f64::INFINITY, f64::NEG_INFINITY);
@@ -41,13 +46,20 @@ pub(super) fn depth(p: &ViseParams, corners: &[[f64; 3]; 8]) -> Option<f64> {
             }
             on = poly.iter().fold(on, |on, q| (on.0.min(q[k]), on.1.max(q[k])));
         }
+        *r = on;
         *s = (on.0.max(housing[k].0), on.1.min(housing[k].1));
         if s.1 - s.0 <= TOL {
             return None;
         }
     }
-    let [x, y, z] = shared;
+    // The ways out are worked out from the whole reach, not the clamped share: a bar that goes
+    // past the housing must move that much further to come out.
+    let [x, y, z] = reach;
     let out = [x.1 - housing[0].0, housing[0].1 - x.0, y.1 - housing[1].0, housing[1].1 - y.0, housing[2].1 - z.0];
     let deep = out.into_iter().fold(f64::INFINITY, f64::min);
     (deep > TOL).then_some(deep)
 }
+
+#[cfg(test)]
+#[path = "seat_check_housing_tests.rs"]
+mod tests;
