@@ -152,9 +152,11 @@ fn a_pose_off_the_plane_by_less_than_half_a_posted_step_is_read_in_it() {
 fn a_strike_on_the_other_way_of_a_lone_b_table_says_so() {
     let path = turn(B_TIP, b_lean(120.0), b_lean(-120.0), MoveKind::Feed, [0.0, 0.5, 0.0]);
     let (world, op) = job(&lone_b(None, Some(true)), FROM_PIVOT);
+    // The joints of the gate that found the hits (`fixture_struck::op_hits`).
+    let joints = crate::pole_swing::mounted(&world, op.setup.as_deref());
     let text = |clamp: FixtureBox| {
         let ws = crate::fixture_struck::op_hits(&world, &op, &path, &[], &[clamp], &[]).expect("judged");
-        crate::fixture_struck::live_messages(&world, (None, &op), &path, op.setup.as_deref(), (&[], &[clamp]), &[], &ws)
+        crate::fixture_struck::live_messages(&world, (None, &op), &path, (op.setup.as_deref(), joints), (&[], &[clamp]), &[], &ws)
     };
     let [at_b0, at_b180] = b_blocks();
     let note = "on the other way round of table B, not the posted one (if the control always turns B the posted way, state rollover false and the travel for B";
