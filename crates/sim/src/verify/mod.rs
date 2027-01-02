@@ -67,8 +67,8 @@
 //!   move's commanded letters includes every lerp of them at every
 //!   point along (and down) the path. Both endpoints pass (c); the
 //!   grid in between may not. Area/Boundary paths only; moves (c)
-//!   already convicted are skipped; advisory by nature - the same
-//!   angles the replay timeline turns on screen.
+//!   already convicted are skipped; advisory by nature - the
+//!   canonical letters, not the joints of one machine.
 //! - [`Warning::RapidInStock`] - a lateral rapid whose XY path still
 //!   has material above it - under the clearance plane or (#2121) at
 //!   it: a plane set inside the stock is no promise of air, so every
@@ -272,6 +272,7 @@ mod probe;
 mod probe_meridian_tests;
 mod rapids;
 mod rapids_capsule;
+mod peak;
 // #9001: the shank and the holder on a lateral rapid.
 mod rapid_shadow; mod rapid_stack; mod sliced_stock; pub use sliced_stock::{SlicedStock, outline_is_exact}; // #9360: metal that the outline misses
 // #9056, #9769: the shank and the holder on a leaning rapid.
@@ -330,9 +331,12 @@ mod rotary_field;
 mod rotary_first; // #9914: the turn from the upright tool to the first pose.
 mod rotary_first_steel; // #9993: that turn against a fixture.
 mod rotary_geom;
+mod rotary_flute; mod rotary_pose; mod rotary_solid; // #7575: the flute against the part, on the posted words (#7667)
 mod rotary_turn; // #9876: a rapid's turn on the joints that the post writes.
 pub(crate) mod seat;
 mod shaped_rest;
+#[cfg(test)]
+mod shaped_rest_tests;
 mod section;
 mod same_metal;
 mod solid;
@@ -340,6 +344,7 @@ mod solid_index;
 mod stack_span;
 mod stock_top;
 mod plunge_stock_top;
+mod posted_start;
 mod stock_top_shell;
 mod sweep;
 // #5625: law (c3) over one plane's samples, merged after every plane.
@@ -348,6 +353,8 @@ mod tilt_band;
 mod tilt_span;
 mod traverse_solids;
 mod swept;
+mod tap_ring;
+mod tap_wall;
 mod thread_bore;
 mod thread_opening;
 // #7461: the thread-wall grant is the cutting edge's on a cutting arc.
@@ -369,6 +376,7 @@ mod wall_sliver_tests;
 mod warning_text;
 mod way_out;
 pub use way_out::WayOut;
+mod in_the_way; pub use in_the_way::InTheWay; mod nose_cut; mod nose_far; mod nose_lean; pub use nose_cut::{Nose, NoseHit, NoseRead, OwnCut}; // #10179
 // #6716: the moves a warning names and the display fold of a list.
 mod warning_fold;
 pub use warning_fold::{first_move, fold_warnings_located, moves_named};
@@ -381,6 +389,7 @@ mod undercut;
 mod plunge_depth;
 // #5681: law (d4), descents into thin stock the prism footprint misses.
 mod thin_stock; mod plunge_there; mod feed_there;
+pub mod air_only;
 pub use {thin_stock::ThinStock, plunge_there::{PlungesThere, StockThere, feeds_straight_down}, feed_there::{FeedsThere, feed_suspects, feeds_unproved}};
 // #5447: the ramp limit law (d5).
 mod ramp_limit;
@@ -402,7 +411,7 @@ pub use live_traverse::{live_first_traverse, LiveHit, LiveSolids, LiveStart, Liv
 pub use nc_rapids::{PlungeChain, PlungeFault, PlungeTool, RapidStockOut, StockRapidSection, simulate_and_check_rapids, simulate_stock_and_spindle};
 pub use entry_advice::{AdvisedEntry, entry_advice};
 pub use types::{FallbackCause, FixturePart, Mode, VerifyContext, Warning};
-pub use warning::{EnvelopeOver, EnvelopeUnjudgedWhy, InTheWay};
+pub use warning::{EnvelopeOver, EnvelopeUnjudgedWhy};
 #[doc(hidden)]
 pub use crossing::{crossed_pairs, crossed_pairs_all, verify_crossed_pairs, verify_crossed_pairs_all};
 #[doc(hidden)]
@@ -412,6 +421,7 @@ pub use laws::CROSSING_TOUCH;
 pub use engine::{verify, verify_bodies, verify_bodies_with_prior};
 pub use finish::verify_finish_envelope;
 pub use flute_reach::{flute_note, flute_reach};
+pub use tap_wall::{TappedHole, inside_the_tapped_wall, narrowest_width};
 pub use thread_bore::{CHORD_CREDIT, ThreadBore};
 pub use air::cuts_no_material;
 pub use prior::{acquit_by_prior, acquit_plunge_by_prior, prior_ball_surface, prior_material_top, prior_surface};
@@ -420,6 +430,7 @@ pub use prior_mark::acquit_marks_by_prior;
 pub use ramp_limit::acquit_ramp_by_prior;
 pub use undercut::acquit_undercut_by_prior;
 pub use prior_traverse::{acquit_traverses_by_prior, part_band_ceiling, prior_band_ceiling, prior_capsule_top, wide_bands, Traverse, WideBand};
+pub use posted_start::{leave_to_the_leaning_law, posted_start};
 pub use rapid_stack::{closed_solids, rapid_hits, rapid_stack_hits, rapid_stack_suspects, rapid_stack_unproved, rapid_suspects, rapid_unproved, Reads, StandingStock};
 pub use rapid_stack_lean::{leaning_stack_hits, leaning_stack_hits_under, leaning_stack_suspects};
 pub use rapid_stack_lean_turn::turns_two_ways;
@@ -439,7 +450,8 @@ pub use workholding::{
 pub use body_bands::{BodyBands, NeckBands, BODY_BANDS_CAP};
 pub use probe::Cutter;
 pub use rotary::{rotary_hits, rotary_hits_in, RotaryAxis, RotaryLaw};
-pub use rotary_first::{turn_ways, FirstTurn, FirstTurnLaw, TurnWay};
+pub use rotary_flute::{add_flute_hits, rotary_flute_hits, FluteLaw}; pub use rotary_pose::{rotary_turns_matter, RotaryTurns};
+pub use rotary_first::{turn_ways, FirstTurn, FirstTurnLaw, FirstTurnProof, TurnWay, Unread};
 pub use rotary_first_steel::{FirstTurnSteel, TurnTable};
 pub use rotary_turn::{rapid_turn_hit, turns_off_the_letters, RapidTurn};
 pub use table_turn::{HeadTilt, MachinePath, TablePose, machine_path, other_ways};

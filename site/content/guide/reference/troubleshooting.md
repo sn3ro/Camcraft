@@ -220,6 +220,13 @@ operation does not fix a clearance plane that is inside the stock: the
 first move of the operation still has to clear the stock as it was at the
 start (see the first-rapid entry below).
 
+`rapid move 0` is the way down to the start of the operation. The program
+goes across at the clearance height and then down to the retract height,
+at rapid. On a Multi-Axis Contour with **Hop below clearance (Retract Z)**
+on, a retract height that is lower than the stock top gives this message
+when the tool meets stock there. Raise the retract height above the stock
+top, or cut that stock in an earlier operation of the same setup.
+
 The NC simulation of a posted or external program cuts the stock in program
 order and judges each rapid against the stock that the earlier moves leave,
 so a rapid into stock that is not cut yet is found there too. A rapid that
@@ -309,6 +316,51 @@ judges the same installed shape against the fixtures.
 **Fix.** Move or resize the fixture in the setup's Workholding group, or change
 the operation so it keeps clear (a longer tool, a different approach), and
 regenerate.
+
+### `the spindle nose goes <x> mm into the stock that still stands, from move <n>: ...`
+
+**Means.** The spindle nose stands on the top of the tool assembly and is
+wider than the tool. At this move it is lower than the top of stock that no
+operation before this one took away. A short tool on the floor of a deep
+channel or pocket is the usual cause. The size of the nose is the spindle
+body that the machine file states. MCP `verify` reports the kind
+`nose_in_stock`. The finding blocks the post.
+
+With "is too close to the stock that still stands to be judged clear" in the
+message, the gap at the side of the nose is smaller than the check can
+measure (0.1 mm or less on usual stock, and up to one thousandth of the length
+of large stock).
+
+**Fix.** Use a tool that is longer from its tip to the spindle nose by the
+length in the message, or more: a longer stick-out or a longer holder. Or put
+an operation before this one that cuts that stock away.
+
+### `spindle nose not checked against the stock while the tool cuts: <reason> (<operations>)`
+
+**Means.** In these operations the top of the tool assembly goes lower than
+the top of the stock, or a tool that leans takes the spindle near the stock,
+and the check could not tell if the spindle nose is clear. The reason is one
+of these:
+
+- the machine states no spindle body diameter and length, or no machine is
+  mounted;
+- the machine states the spindle nose only, and the head above it goes under
+  the top of the stock;
+- the tool leans, or the part turns;
+- the machine is a mill-turn;
+- the stock after the operations before it, or from the setup before, cannot
+  be read;
+- a copy in a pattern folder, or the block of a different folder, is near and
+  could not be read;
+- the nose is closer to the stock than the check can measure, or a thin fin
+  can stand beside it.
+
+It is a "not judged" line, not a pass. The post is not held for it. A job in
+which the assembly stays over the stock has no such line.
+
+**Fix.** Check the clearance between the spindle and the stock at the
+machine, or use a longer tool. For a machine that states no spindle body, state
+`body_diameter` and `body_length` in its `.mch` file and verify again.
 
 ### `spindle housing not checked against the workholding: <machine '<model>'> states no spindle body diameter and length (<operations>) - only the tool, shank and holder were checked`
 

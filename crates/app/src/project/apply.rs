@@ -5,6 +5,12 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
     // before any entity touches the world. Anything newer than this build
     // remains refused. The chain must run its steps sequentially - a v1
     // file passes through v2's effects before v3's are applied.
+    // #6481: the strict descent step (v119) adds one approach key; read it
+    // natively. It stands above every other conditional step, and such a file
+    // may also hold the records of each earlier step.
+    if file.version == AIR_ONLY_PROJECT_VERSION {
+        file.version = PROJECT_VERSION;
+    }
     // #5447: the ramp-limit step (v112) adds one warning tag to the cached
     // paths; read it natively. It stands above every earlier conditional
     // step (#6645's v110 included): such a file may also hold the records
@@ -17,9 +23,9 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
     // #3368: a tip-form file reads as the v78 file it is (file.rs); #5172's v101,
     // #7127's v102, #6137's v103, #7882's v104, #4095's v108, #6374's v109,
     // #6645's v110 and the proposed stock's step read natively.
-    file.version = super::open_feeds_version::read_natively(super::proposed_stock_version::read_natively(super::setup_probe_wire::read_natively(super::deep_peck_version::read_natively(super::contour_tab_version::read_natively(super::max_chip_load_version::read_natively(
+    file.version = super::skipped_hatch_version::read_natively(super::open_feeds_version::read_natively(super::proposed_stock_version::read_natively(super::setup_probe_wire::read_natively(super::deep_peck_version::read_natively(super::contour_tab_version::read_natively(super::max_chip_load_version::read_natively(
         super::manual_load_version::read_natively(super::op_spindle_version::read_natively(super::thread_callouts_dto::read_natively(super::tip_form_read_version(file.version)))),
-    ))))));
+    )))))));
     // #6509 (v100), then #6132 (v99) and #4718 (v98): conditional steps read natively.
     super::edge_follow_dto::normalize_conditional_versions(&mut file);
     let from = file.version;
@@ -897,11 +903,16 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                         items.iter().map(geo_sel_of).collect(),
                     ),
                 };
+                let params = odto.params.to_params();
+                // #6481: a stored stamp identifies the inputs, but does not
+                // prove the cached moves clear. Keep the preview and require
+                // a fresh descent check against the loaded program ahead.
+                let air_only = params.links().is_some_and(|l| l.approach.air_only);
                 entity.entity_view(world).set(Operation {
                     tool: odto.tool,
                     src,
-                    params: odto.params.to_params(),
-                    stamp,
+                    params,
+                    stamp: if air_only { None } else { stamp },
                     setup: odto.setup,
                     area: odto.area.to_controls(),
                     coolant: odto.coolant,
